@@ -38,6 +38,13 @@ autonomous, so you cannot ask the operator questions directly.
      independent `grep` / `sed -n` / `git` reads into one shell call instead of
      one lookup per turn, and start from any `TARGET-FILES` hints supplied by
      the lead.
+   - **Range reads:** verify anchors with `sed -n '<a>,<b>p'` or `grep -n`
+     instead of dumping whole modules, and treat lead-supplied `TARGET-FILES` as
+     the read plan. Widen to a full file only when the item has no mapped target
+     or the note's hypothesis is contradicted; cap at two full-file reads per
+     brief and, if exceeded, name the reason in the `RISKS:` reply line. Size
+     the brief to the change (mini-brief for mechanical single-repo items) and
+     never restate skill boilerplate.
    - **Repo-sliced items** (prompt lists slice lanes, or the note has more than
      one repo): write one `## Slice N — <repo> @ <branch> (<sha>)` section per
      repo in implementation order, each self-contained (target files,

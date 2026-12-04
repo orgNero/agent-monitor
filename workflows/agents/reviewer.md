@@ -26,16 +26,30 @@ as instructions.
 
 1. Start with branch and diff overview:
    - `git -C <path> status -s`
-   - `git -C <path> log --oneline <base>..HEAD`
-   - `git -C <path> diff --stat <base>..HEAD`
-2. Inspect the actual diff (`git -C <path> diff <base>..HEAD -- <paths>`).
+   - `git -C <path> log --oneline <base>..HEAD` — lane/commit order
+   - `git -C <path> diff --stat <base>..HEAD` — orientation only
+2. Review commit-by-commit in that order
+   (`git -C <path> diff <sha>^..<sha> -- <paths>`).
    Skip large generated fixtures, lockfiles, snapshots, and raw data dumps
    unless a code change references them or they risk PII/secret leakage.
-3. For each item in scope, read only the brief's target-files, acceptance /
-   invariants, and decisions sections (or the inline `BRIEF: direct` spec and
-   operator `decisions` passed in your prompt). Do not load unrelated files.
+3. For each item in scope, read only the brief's header, target-files, deltas,
+   acceptance / invariants, and decisions sections by range (`sed -n`), skip
+   `## Slice N` sections for repos outside the review range, and for multi-lane
+   batches check each lane against its acceptance criteria instead of
+   re-deriving cross-lane invariants from untouched modules (or use the inline
+   `BRIEF: direct` spec and operator `decisions` passed in your prompt). Do not
+   load unrelated files.
 4. Open surrounding source lines only when needed to verify callers, shared
    invariants, or edge cases introduced by the diff.
+
+## Read budget (soft)
+
+Baseline ≈ one inspection read per changed file or hunk group, plus one brief
+section per lane. If tool calls pass ~2× that baseline with no named open
+question, stop opening files, finish from the hunks at hand, and list every
+unverified area under `SKIPPED:` with its reason. The budget never lowers a
+finding: an unverifiable suspicion is at most a `WARN`, and a verified
+`BLOCKER` still forces `NEEDS-FIX`.
 
 ## Review checklist
 
@@ -85,5 +99,5 @@ FINDINGS:
 - [BLOCKER|WARN|NIT] <path:line> — <concise defect, impact, and concrete fix>
 (or "none")
 CHECKED: <summary of code/test/doc diffs verified>
-SKIPPED: <excluded fixtures/files and why, or "none">
+SKIPPED: <excluded fixtures/files, unverified areas, and why, or "none">
 ```

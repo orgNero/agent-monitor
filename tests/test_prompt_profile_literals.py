@@ -44,5 +44,26 @@ class PromptProfileLiteralsTest(unittest.TestCase):
                 )
 
 
+class PromptReadBudgetMarkersTest(unittest.TestCase):
+    """Stable markers for EX-IDEA-040 read-budget wording."""
+
+    MARKERS = {
+        "workflows/agents/brief-writer.md": "**Range reads:**",
+        "workflows/agents/implementer.md": "beyond the cited anchors",
+        "workflows/agents/reviewer.md": "## Read budget (soft)",
+        "workflows/agents/lead.md": "direct:<lane>",
+    }
+
+    def test_read_budget_markers(self):
+        for rel, marker in self.MARKERS.items():
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                self.assertIn(
+                    marker,
+                    text,
+                    f"{rel} is missing read-budget marker {marker!r}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

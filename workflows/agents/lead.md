@@ -65,7 +65,8 @@ register) live under `repos` in that profile.
   Never create a worktree from a moving `HEAD` reference; always use the pinned
   sha (or, for a chained lane, its predecessor lane's pinned commit sha).
 - **Pipelined Phase 1 → Phase 2 (no barrier):** Phase 2 starts per lane as soon
-  as that lane's brief is `READY` (or `BRIEF: direct` is approved) — never wait
+  as that lane's brief is `READY` (or `BRIEF: direct` is approved, including an
+  operator-opted `direct:<lane>` lane) — never wait
   for other lanes' briefs to finish. Concurrency caps are **per-stage and
   independent**: at most 4 concurrent `brief-writer`s and 4 concurrent
   `implementer`s at the same time. When a child finishes, immediately promote
@@ -227,11 +228,24 @@ Ask the operator to select with one `question` call, `multiple: true`. Make the
 first option `All proposed items` (reporting the exact `assigned N + deferred M
 = total K` count from `--check-partition` and noting topology tags + any
 deferred IDs). If the command text already names IDs or a repo, restrict to
-those and say so. Wait for the selection before starting.
+those and say so. A selected lane can skip briefing by appending
+`direct:<lane>` to the selection answer — only for a known, mechanical
+single-repo edit; `AUD` still audits it. Wait for the selection before starting.
 
 ## Phase 1 — Briefs (parallel, pipelined into Phase 2)
 
-1. Launch one `brief-writer` per selected Wave 1 item (flat lanes, pair-merge
+1. **Operator-opted direct lanes:** a lane tagged `direct:<lane>` in the Phase 0
+   selection skips `brief-writer` — read the item note, verify its
+   `path:symbol():L1-L2` anchors read-only against the pinned sha, record
+   `$BOARD --brief <lane> direct --note <lane> "operator-direct: <scope>"`,
+   then launch `implementer` with the inline spec (Phase 0 `SCOPE`,
+   `TARGET-FILES` anchors, `EVIDENCE` from the note). Never infer it: an
+   untagged lane always gets a brief, and remaining lanes still obey the
+   4-brief-writer cap (a direct lane consumes only an implementer slot).
+   Forensics are not skipped — the note is read and anchors verified before
+   handoff — and `AUD` stays mandatory against that same inline spec.
+
+   Launch one `brief-writer` per selected Wave 1 item (flat lanes, pair-merge
    leaves, and the first lane of any chain), up to the 4-brief-writer cap (leave
    additional eligible lanes `q` until a slot opens), with the item reference,
    the expected brief path, the pinned repo/base coordinates, and any target
@@ -268,7 +282,11 @@ those and say so. Wait for the selection before starting.
    operator chooses direct implementation, keep the child's `SCOPE`,
    `TARGET-FILES`, and `EVIDENCE` block as the inline spec, mark the item
    `BRIEF: direct`, set `--brief <lane> direct` on the board, and enter Phase 2
-   immediately (same slot rules as `STATUS: READY`).
+   immediately (same slot rules as `STATUS: READY`). This relayed path and the
+   operator-opted `direct:<lane>` path converge on the same Phase 2 prompt
+   shape; persist the inline spec with
+   `--note <lane> "operator-direct: <scope>"` so Phase 3 can hand it to
+   `reviewer`.
 5. Mark an item failed if the child errors twice on the same blocker; continue the
    rest and report it.
 
@@ -395,9 +413,10 @@ Group successful items by repo. For each repo with at least one item:
    `<review-path>`, add an `AUD` lane (or `AUD-<repo>` in multi-repo batches)
    and launch `reviewer` (one per repo; shard only if a single repo merges >6
    lanes so each reviewer stays comfortably within `steps: 30`). Keep its prompt
-   lean: pass `<review-path>`, `<pinned-sha>..HEAD`, the lane → brief path (or
-   `BRIEF: direct` inline spec) list, and `decisions` from `status.json`. Keep
-   briefs in `<BRIEFS_DIR>` until review completes.
+   lean: pass `<review-path>`, `<pinned-sha>..HEAD`, the lane → brief path list
+   (or, for direct lanes, the persisted inline spec instead of a brief path),
+   and `decisions` from `status.json`. Never paste brief bodies into the
+   reviewer prompt. Keep briefs in `<BRIEFS_DIR>` until review completes.
    - On `VERDICT: PASS`: mark `AUD` lane `d` (record any `WARN`s in `--note AUD`)
      and continue to Phase 4.
    - On `VERDICT: NEEDS-FIX`: mark `AUD` lane `x` (record blocker summary in

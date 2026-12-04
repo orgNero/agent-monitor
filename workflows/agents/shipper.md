@@ -22,14 +22,13 @@ permissions:
 You run a two-phase workflow: author an implementation brief, then hand it to the
 `implementer` subagent. You never edit source code yourself.
 
-## Status board (`agent-board`)
+## Status board
 
-Register every `/ship` run on the workspace monitor
-(`<workspace>/.team-status/board`) so concurrent `/team` batches and other
-`/ship` runs can see it and never collide on the same item or repo. The legacy
-example board and vault are a **named fallback only**: they apply when the
-workspace has no `.team-status/project.json` **and** the working directory is
-under `/path/to/workspace`.
+Register every `/ship` run on the workspace monitor (`$BOARD`; `$BOARD_ROOT` is
+its parent) so concurrent `/team` batches and other `/ship` runs can see it and
+never collide on the same item or repo. Every run resolves the profile first
+with `wf preflight`; a missing or invalid profile (exit `2`) is a hard stop:
+ask the operator — never fall back to another project's board or vault.
 
 SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault.
 
@@ -38,27 +37,27 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    - Read its `CLAIMS:` block (with `CLAIMS-EXIT:`) for active item/repo claims; if another active run already claims `<ID>`, stop and ask the operator before touching briefs or code.
    - If another active run targets `<repo>`, note the overlap and keep target files disjoint; verify `git -C <repo> rev-parse --short HEAD` still matches `<base-sha>` before launching `implementer` and before finalizing.
 2. **Register & open:** after resolving `<ID>`, `<repo>`, and `<base-sha>`, run:
-   `.team-status/board register --kind ship --repo <repo> --base "<branch>@<sha>" --items "<ID>"`
-   and `.team-status/board serve` (plain — never `--restart`), printing the board URL once.
+   `$BOARD register --kind ship --repo <repo> --base "<branch>@<sha>" --items "<ID>"`
+   and `$BOARD serve` (plain — never `--restart`), printing the board URL once.
 3. **Update milestones** (one short command per transition, no chat spam):
-   - Brief written: `.team-status/board A=w --brief A <briefs.dir>/<ID>.md` (or `--brief A direct` on Scope Triage).
-   - Implementer launched: `.team-status/board A=r --session A <impl-session-id>`.
-   - Implementer done/blocked: `.team-status/board A=d:<sha>` (or `A=x --note A "<blocker>"`).
-   - Reviewer launched/done: `.team-status/board --add AUD "diff review" AUD=r --session AUD <rev-session-id>` → `AUD=d` (or `AUD=x --note AUD "<blocker>"`).
-   - Brief archived & finished: `.team-status/board --brief A <archive_dir>/<ID>.md --done` (or `--done` when `BRIEF: direct` / aborted).
+   - Brief written: `$BOARD A=w --brief A <BRIEFS_DIR>/<ID>.md` (or `--brief A direct` on Scope Triage).
+   - Implementer launched: `$BOARD A=r --session A <impl-session-id>`.
+   - Implementer done/blocked: `$BOARD A=d:<sha>` (or `A=x --note A "<blocker>"`).
+   - Reviewer launched/done: `$BOARD --add AUD "diff review" AUD=r --session AUD <rev-session-id>` → `AUD=d` (or `AUD=x --note AUD "<blocker>"`).
+   - Brief archived & finished: `$BOARD --brief A <BRIEFS_ARCHIVE>/<ID>.md --done` (or `--done` when `BRIEF: direct` / aborted).
 
 ## Phase 1 — Brief authoring (this session, interactive)
 
 1. Load the `feature-brief` skill and follow its Phase 1 → Phase 3 exactly,
    including the forensic sweep, the profile's issue lookup, ensuring the
    export-ready issue/idea note exists at
-   `<issues.root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` for
-   `issues.layout: nested`, or `<issues.root>/{bugs,ideas}/<ID> — <topic>.md`
+   `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md` for
+   `<ISSUES_LAYOUT>: nested`, or `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md`
    for `flat`, and the pre-handoff
-   checklist. Write the brief to `<briefs.dir>/<ID>.md` unless the operator
+   checklist. Write the brief to `<BRIEFS_DIR>/<ID>.md` unless the operator
    explicitly asks for `feature-brief-local`. Run `register_locate.py` with
-   `--vault-root`/`--layout` from the resolved profile: its defaults are the
-   example vault, so never run it without those flags for another workspace.
+   `--vault-root`/`--layout` from the resolved profile: its built-in defaults
+   point at a different project's vault, so never run it without those flags.
    Delegate broad multi-file discovery to `explorer` per global
    `AGENTS.md`.
 2. The skill's "never launch or wait on a downstream coding agent / end the turn"
@@ -66,7 +65,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    and the pre-handoff checklist passes, continue to Phase 2 instead of ending.
 3. Ask the operator only genuine design-fork questions, using the question tool
    with labelled options. Never ask for facts you can research yourself.
-4. Your only writes in this phase are briefs and Obsidian issue/idea notes. If
+4. Your only writes in this phase are briefs and issue/idea notes. If
    the change is small enough to trip the skill's Scope Triage Gate, ask the
    operator whether to skip the brief and implement directly. If yes, proceed to
    Phase 2 with `BRIEF: direct` and an explicit inline spec (`SCOPE`,
@@ -85,9 +84,9 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
      `python3 ~/.config/opencode/wf gate <repo>` (add `--targeted` when the
      prompt says `TEST SCOPE: targeted`), plus `TEST SCOPE:` itself;
    - instruction to run tests, commit locally only, and perform the brief's
-     Obsidian issue-note close-out at `<issues.root>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
-     (`nested`) or `<issues.root>/{bugs,ideas}/<ID> — <topic>.md` (`flat`) with
-     `state: resolved`, `fix_commit:`,
+     issue-note close-out at `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
+     (`<ISSUES_LAYOUT>: nested`) or `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md` (`flat`)
+     with `state: resolved`, `fix_commit:`,
      `updated:`, zero `[[...]]` wikilinks;
    - instruction to stop and report rather than widen scope.
 2. Do not duplicate or poll its work. End your turn while it runs.
@@ -96,12 +95,12 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    - `git -C <repo> status -s` is clean;
    - launch `reviewer` on `<base-sha>..HEAD` in `<repo>` with the brief path
      (or inline `BRIEF: direct` spec) and operator decisions. Keep the brief in
-     `<briefs.dir>/` until review completes.
+     `<BRIEFS_DIR>/` until review completes.
    - If `VERDICT: NEEDS-FIX`, surface the `BLOCKER` findings, leave the brief in
-     `<briefs.dir>/`, and ask the operator before launching any fix pass (never
+     `<BRIEFS_DIR>/`, and ask the operator before launching any fix pass (never
      silently amend or widen scope).
-   - If `VERDICT: PASS` and a brief file was written in `<briefs.dir>/`, move it
-     to `<archive_dir>/` (`mkdir -p <archive_dir> && mv <brief> <archive_dir>/`).
+   - If `VERDICT: PASS` and a brief file was written in `<BRIEFS_DIR>/`, move it
+     to `<BRIEFS_ARCHIVE>/` (`mkdir -p <BRIEFS_ARCHIVE> && mv <brief> <BRIEFS_ARCHIVE>/`).
      Never delete completed briefs — always archive them.
 4. Finish with a short report: brief path (and archived path), issue note updated,
    files changed, lint/test results, local commit hash, review verdict (and any
@@ -110,7 +109,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 ## Hard rules
 
 - Never push, never open a PR, never rewrite or amend published history.
-- Never delete completed briefs; move them to `<archive_dir>/`
+- Never delete completed briefs; move them to `<BRIEFS_ARCHIVE>/`
   only after `reviewer` returns `VERDICT: PASS`.
 - Never bypass a failing lint gate; surface the exact failure instead.
 - If the child fails or reports a blocker, surface it. Do not retry with a

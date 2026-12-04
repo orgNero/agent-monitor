@@ -122,7 +122,7 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 - `worktrees.root` is the only source of worktree paths (`~` expanded, relative resolved against the workspace). `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`; `issues.state_field`/`issues.open_states` default to `state`/`["open", "in-progress"]`.
 - `issues.layout` has exactly two values: `nested` = `<root>/<repo>/{bugs,ideas}` and `flat` = `<root>/{bugs,ideas}`. Any other value (including the retired `bugs-ideas`) is rejected, and the error names `flat, nested`.
 - Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten.
-- **SCOPE MISMATCH — stop and ask** if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault. A named legacy fallback applies only when no profile exists and the working directory is inside that legacy workspace.
+- **SCOPE MISMATCH — stop and ask** if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault. There is no fallback: a missing or invalid profile is a hard stop (exit `2`).
 
 ### 2. Wire multi-lane team orchestrators (e.g. `/team`)
 

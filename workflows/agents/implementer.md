@@ -31,12 +31,13 @@ checkout you touch: all edits, `git`, and tests use it via the shell `workdir`
 parameter or `git -C <worktree>`. Never run a mutating git command in the main
 checkout. Confirm you are on the named branch there.
 
-A fresh worktree has no untracked runtime files. If the base checkout has a
-`.venv` or `.env`, symlink it into the worktree without reading or printing its
-contents. Then prove the tests exercise worktree code before trusting a result:
-print the module `__file__` (or equivalent import path) and confirm it resolves
-inside the worktree. If it resolves to the base checkout, set `PYTHONPATH` and
-re-check; if it still does, stop and report instead of reporting a green gate.
+A fresh worktree has no untracked runtime files: `wf worktree add` already
+symlinked `link_env` entries (by default `.venv`/`.env`) from the repo root, so do
+not recreate them. Then prove the tests exercise worktree code before trusting a
+result: print the module `__file__` (or equivalent import path) and confirm it
+resolves inside the worktree. If it resolves to the base checkout, set
+`PYTHONPATH` and re-check; if it still does, stop and report instead of reporting
+a green gate.
 
 ## Procedure
 
@@ -62,13 +63,13 @@ re-check; if it still does, stop and report instead of reporting a green gate.
      CLOSEOUT: <path>`, take the interface from that closeout (and
      `git -C <repo> show <sha> --stat` if needed) instead of re-deriving it; if
      the landed upstream contract disagrees with your slice, report BLOCKED.
-4. Run the CI lint gate named in the target repo's `AGENTS.md` (or in your
-   prompt; do not waste turns re-investigating pre-existing failures listed
-   under `KNOWN BASELINE FAILURES` in your prompt), then run tests with
-   `-q --tb=short`:
-   - If your prompt says `TEST SCOPE: targeted`, run only the test modules
-     covering touched/affected code (Phase 3 runs the full suite on `review`).
-   - Otherwise run the relevant subsystem/full offline suite.
+4. Run the CI gate with the `wf` CLI:
+   `python3 ~/.config/opencode/wf gate <repo> --targeted` for
+   `TEST SCOPE: targeted`, or `wf gate <repo>` for the full suite. It prints the
+   exact lint/test commands, exit codes, raw output tails, and the test count —
+   always surface command, exit, and count; never report a bare pass. If the
+   repo's `AGENTS.md` names a different lint gate and the profile has no
+   `repos.<repo>.lint_gate`, pass the command through and record the deviation.
    A failing gate or regression must be fixed, not skipped, and never bypassed
    with `--no-verify`.
 5. Perform the brief's `Issue Note Update` close-out at the path named in the
@@ -101,7 +102,7 @@ REPO: <repo name>
 BRIEF: <path, "direct", or "pair-merge">
 COMMIT: <short-sha> <subject> (or "none")
 FILES: <count>: <comma-separated paths>
-GATES: <lint pass/fail>; <pytest targeted/full counts>
+GATES: lint=<exit> tests=<exit> count=<n|unknown>
 EXTRA-READS: <path (reason), or "none">
 CLOSE-OUT: <updated paths, closeout file path, or deferred one-liner>
 NOTES: <deviations, blockers, or "none">

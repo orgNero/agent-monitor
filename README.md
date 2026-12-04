@@ -90,14 +90,36 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 {
   "schema_version": 1,
   "project": "<name>",
-  "issues": {"adapter": "obsidian-frontmatter", "root": "<vault>/<project>", "layout": "flat"},
+  "issues": {
+    "adapter": "obsidian-frontmatter",
+    "root": "<vault>/<project>",
+    "layout": "flat",
+    "state_field": "state",
+    "open_states": ["open", "in-progress"]
+  },
   "briefs": {"dir": "<vault>/<project>/prompts", "archive_dir": "<vault>/<project>/prompts/_archive"},
   "closeout": {"adapter": "register-sync"},
-  "repos": {"<repo>": "main@<sha>"}
+  "worktrees": {"root": "../.worktrees"},
+  "board": {"root": ".team-status"},
+  "repos": {
+    "<repo>": {
+      "path": "../<repo>",
+      "base": "main@<sha>",
+      "lint_gate": "python3 -m unittest discover -s tests",
+      "test_gate": "python3 -m unittest discover -s tests",
+      "test_gate_targeted": "python3 -m unittest discover -s tests -p 'test_<area>.py'",
+      "count_regex": null,
+      "min_tests": 1,
+      "allow_unknown_count": false,
+      "link_env": [".venv", ".env"]
+    }
+  }
 }
 ```
 
 - `board project` prints the resolved profile as aligned human lines; `board project --json` prints it as JSON. A missing or invalid profile exits `2` and lists every missing required key. `archive_dir` defaults to `<briefs.dir>/_archive` and `repos` defaults to `{}`.
+- `repos` values are normally objects: `path` (relative to the workspace), `base` (`<branch>@<sha>`), and the optional gate keys `lint_gate`, `test_gate`, `test_gate_targeted`, `count_regex`, `min_tests`, `allow_unknown_count`, and `link_env` (default `[".venv", ".env"]`). The legacy string form `"<repo>": "main@<sha>"` is still valid for `wf preflight` base tracking; `wf gate` needs the object form.
+- `worktrees.root` is the only source of worktree paths (`~` expanded, relative resolved against the workspace). `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`; `issues.state_field`/`issues.open_states` default to `state`/`["open", "in-progress"]`.
 - `issues.layout` has exactly two values: `nested` = `<root>/<repo>/{bugs,ideas}` and `flat` = `<root>/{bugs,ideas}`. Any other value (including the retired `bugs-ideas`) is rejected, and the error names `flat, nested`.
 - Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten.
 - **SCOPE MISMATCH — stop and ask** if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault. A named legacy fallback applies only when no profile exists and the working directory is inside that legacy workspace.
@@ -222,12 +244,13 @@ workflows/
 ├── agents/{brief-writer,explorer,implementer,lead,register-sync,reviewer,shipper}.md
 ├── skills/feature-brief/{SKILL.md,scripts/,resources/,references/,tests/}
 ├── install.py
+├── wf.py
 └── opencode.permissions.jsonc
 ```
 
 ### Install / check / uninstall
 
-`workflows/install.py` is stdlib-only and links the managed files into a live OpenCode config. It creates per-file symlinks for `commands/*.md` and `agents/*.md` (so unrelated user files can coexist) and one directory symlink for `skills/feature-brief`.
+`workflows/install.py` is stdlib-only and links the managed files into a live OpenCode config. It creates per-file symlinks for `commands/*.md`, `agents/*.md`, and `wf.py` (as `wf`), plus one directory symlink for `skills/feature-brief`.
 
 ```bash
 python3 workflows/install.py --dry-run   # show planned actions, write nothing
@@ -241,6 +264,23 @@ python3 workflows/install.py --target /path/to/opencode-config   # alternate tar
 - **Idempotent:** re-running install leaves already-correct links untouched (`OK`) and creates no extra backups. `--check` exits `0` only when every managed link resolves into this checkout; `--uninstall` skips regular files, foreign symlinks, and backup directories.
 - **Symlink caveat:** the live config points straight into this checkout, so checking out a different `agent-board` branch (or editing `workflows/`) changes the live OpenCode configuration byte-for-byte. Run `--check` after switching branches if you rely on a specific workflow revision.
 - **Permissions are manual:** `workflows/opencode.permissions.jsonc` is a documented snippet for the `build` agent (deny all subagents, allow `explorer`). Merge it into your `opencode.jsonc` by hand; the installer never writes that file.
+
+### `wf` CLI (preflight, gates, worktrees)
+
+`wf.py` installs as `~/.config/opencode/wf` and replaces freehand git-worktree and gate plumbing. It reads `project.json` and never writes it; errors print `wf: <message>` and exit `2` for usage/profile problems, `1` for runtime/gate/merge failures.
+
+```bash
+python3 ~/.config/opencode/wf preflight --items "<ids>" --repo "<repo>"
+python3 ~/.config/opencode/wf gate <repo> --targeted [--tail 0]
+python3 ~/.config/opencode/wf worktree add <batch> <repo> <item> <pinned-sha> [--lane A]
+python3 ~/.config/opencode/wf worktree merge <batch> <repo> <target> team/<batch>/<source> [...]
+python3 ~/.config/opencode/wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
+python3 ~/.config/opencode/wf worktree prune <batch> [--repo <repo>] [--into <branch>] [--include-review]
+```
+
+- `preflight` prints stable `KEY: value` facts plus appended `CLAIMS:` (`board check`) and `OPEN-ITEMS:` (`register_locate.py`) blocks. It never prints an all-clear line; a claim conflict is data (`CLAIMS-EXIT: 1`), not a preflight failure.
+- `gate` always prints the exact command, exit code, and raw stdout/stderr tails, then `COUNT: <n|unknown> MIN: <n>` and `RESULT: PASS|FAIL`. `0` tests always fail; an unparsed count fails unless `--allow-unknown-count` (or `allow_unknown_count: true`) downgrades it to `COUNT-WARN`. Set `count_regex` per repo when the test runner's summary does not match the built-ins.
+- `worktree add` derives its path only from `worktrees.root`, pins the resolved full SHA, links `link_env` files, and (with `--lane`) records the worktree on the board. `merge` aborts and lists conflicting paths on the first conflict; `merge-base` refuses a moved base or dirty tree and never stashes or forces; `prune` only removes merged, clean worktrees with `git worktree remove` + lowercase `git branch -d`, and keeps `team/<batch>/review` unless `--include-review`.
 
 ### Workflow tests
 

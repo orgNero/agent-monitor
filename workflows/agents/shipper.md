@@ -33,9 +33,9 @@ under `/path/to/workspace`.
 
 SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault.
 
-1. **Pre-flight before briefing:** run `<workspace>/.team-status/board project --json`
-   and `.team-status/board check --items <ID> --repo <repo>`.
-   - If another active run already claims `<ID>`, stop and ask the operator before touching briefs or code.
+1. **Pre-flight before briefing:** run
+   `python3 ~/.config/opencode/wf preflight --items <ID> --repo <repo>`.
+   - Read its `CLAIMS:` block (with `CLAIMS-EXIT:`) for active item/repo claims; if another active run already claims `<ID>`, stop and ask the operator before touching briefs or code.
    - If another active run targets `<repo>`, note the overlap and keep target files disjoint; verify `git -C <repo> rev-parse --short HEAD` still matches `<base-sha>` before launching `implementer` and before finalizing.
 2. **Register & open:** after resolving `<ID>`, `<repo>`, and `<base-sha>`, run:
    `.team-status/board register --kind ship --repo <repo> --base "<branch>@<sha>" --items "<ID>"`
@@ -81,7 +81,9 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    `implementer` subagent with a complete, self-contained prompt:
    - absolute brief path (or `BRIEF: direct` with inline `SCOPE`,
      `TARGET-FILES`, `EVIDENCE`, and decisions) and the target repo path(s);
-   - the lint gate from the **target repo's** `AGENTS.md` (not the example one);
+   - the gate invocation from the **target repo's** profile/`AGENTS.md`:
+     `python3 ~/.config/opencode/wf gate <repo>` (add `--targeted` when the
+     prompt says `TEST SCOPE: targeted`), plus `TEST SCOPE:` itself;
    - instruction to run tests, commit locally only, and perform the brief's
      Obsidian issue-note close-out at `<issues.root>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
      (`nested`) or `<issues.root>/{bugs,ideas}/<ID> — <topic>.md` (`flat`) with

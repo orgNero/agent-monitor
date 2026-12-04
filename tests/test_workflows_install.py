@@ -21,6 +21,7 @@ def expected_links():
     for src in sorted((WORKFLOWS / "agents").glob("*.md")):
         links[pathlib.Path("agents") / src.name] = src
     links[pathlib.Path("skills") / "feature-brief"] = WORKFLOWS / "skills" / "feature-brief"
+    links[pathlib.Path("wf")] = WORKFLOWS / "wf.py"
     return links
 
 

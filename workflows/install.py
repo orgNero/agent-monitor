@@ -8,8 +8,8 @@ Usage:
 
 The installer is stdlib-only. It manages per-file symlinks for
 ``commands/*.md`` and ``agents/*.md`` plus one directory symlink for
-``skills/feature-brief``. It never writes ``opencode.jsonc`` or any other
-unmanaged file.
+``skills/feature-brief`` and one file symlink for the ``wf`` CLI. It never
+writes ``opencode.jsonc`` or any other unmanaged file.
 """
 
 from __future__ import annotations
@@ -37,6 +37,9 @@ def managed_entries() -> list[tuple[Path, Path]]:
     skill = WORKFLOWS / SKILL_REL
     if skill.is_dir():
         entries.append((skill, SKILL_REL))
+    wf = WORKFLOWS / "wf.py"
+    if wf.is_file():
+        entries.append((wf, Path("wf")))
     return entries
 
 

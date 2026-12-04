@@ -210,7 +210,7 @@ status, target repo(s), one-line scope, target files, and its overlap topology:
   deterministic coverage check **before** calling `question`:
 
 ```bash
-python3 /home/<user>/.config/opencode/skills/feature-brief/scripts/register_locate.py --check-partition \
+python3 ~/.config/opencode/skills/feature-brief/scripts/register_locate.py --check-partition \
   --requested "<ids-or-ranges>" \
   --lanes "A=...; B=..." \
   --deferred "<deferred-ids-or-empty>"
@@ -306,8 +306,9 @@ For each READY lane (as soon as it arrives and an implementer slot is free):
    - either `BRIEF: <path>` or `BRIEF: direct` with the inline `SCOPE`,
      `TARGET-FILES`, `EVIDENCE`, and operator decisions from Phase 1, plus the
      pinned base;
-   - the `python3 ~/.config/opencode/wf gate <repo> --targeted` invocation
-     (the full suite when `TEST SCOPE: full`) and any `KNOWN BASELINE FAILURES:`
+   - the `python3 ~/.config/opencode/wf gate <repo> --at <worktree-path>
+     --targeted` invocation (the full suite when `TEST SCOPE: full`) and any
+     `KNOWN BASELINE FAILURES:`
      from the base check;
    - `TEST SCOPE: targeted` (run targeted pytest `-q --tb=short` on affected
      modules here; Phase 3 runs the full suite once on `review`);
@@ -357,19 +358,21 @@ Group successful items by repo. For each repo with at least one item:
    independent pairs in parallel before creating `review`):
    - For each pair `(X, Y)` where both lanes succeeded:
      1. Add a merge lane (`$BOARD --add M-<XY> "merge <X>+<Y>"`) and create
-        `<merge-path>` (`$WORKTREES_ROOT/<batch>/<repo>/merge-<x>-<y>`, absolute path) at `<X>`'s commit:
+        `<merge-path>` (`<WORKTREES_ROOT>/<batch>/<repo>/merge-<x>-<y>`, absolute path) at `<X>`'s commit:
         `python3 ~/.config/opencode/wf worktree add <batch> <repo> merge-<x>-<y> <x-sha>`
-     2. Merge `<Y>`:
-        `python3 ~/.config/opencode/wf worktree merge <batch> <repo> merge-<x>-<y> team/<batch>/<y> --message "team(<batch>): pair-merge <x>+<y>"`
-     3. On conflict: launch one `implementer` in `<merge-path>` with
-        `BRIEF: pair-merge` (citing both briefs, `decisions`, and the
-        conflicting files) to resolve the 2-way conflict cleanly, pass lint +
-        targeted pytest `-q --tb=short`, and commit the merge. If semantic
-        ambiguity exists, abort (`git merge --abort`) and ask the operator.
+     2. Merge `<Y>` with `--no-abort` so a conflict is left in progress for the
+        resolver below:
+        `python3 ~/.config/opencode/wf worktree merge <batch> <repo> merge-<x>-<y> team/<batch>/<y> --no-abort --message "team(<batch>): pair-merge <x>+<y>"`
+     3. On conflict (`MERGE: CONFLICT (left in progress; ...)`): launch one
+        `implementer` in `<merge-path>` with `BRIEF: pair-merge` (citing both
+        briefs, `decisions`, and the conflicting files) to resolve the 2-way
+        conflict cleanly, pass lint + targeted pytest `-q --tb=short`, and
+        commit the merge. If semantic ambiguity exists, abort
+        (`git merge --abort`) and ask the operator.
      4. On clean merge: run targeted pytest `-q --tb=short` on the combined
         touched modules to catch semantic clashes early.
      5. Record `$BOARD M-<XY>=d:<merge-sha> <X>=e <Y>=e`.
-1. Create the integration worktree (`$WORKTREES_ROOT/<batch>/<repo>/review`, absolute path) from the same pinned base:
+1. Create the integration worktree (`<WORKTREES_ROOT>/<batch>/<repo>/review`, absolute path) from the same pinned base:
    `python3 ~/.config/opencode/wf worktree add <batch> <repo> review <pinned-sha>`
 2. Merge top-level branches in ascending order with an explicit
    message so git never opens an editor:
@@ -384,7 +387,8 @@ Group successful items by repo. For each repo with at least one item:
    aborted; stop integrating that repo and report the conflicting files and the
    items involved. Do not resolve conflicts silently.
 4. Mandatory lint & full test gate: run
-   `python3 ~/.config/opencode/wf gate <repo> --tail 0` and report its exact
+   `python3 ~/.config/opencode/wf gate <repo> --at <review-path> --tail 0` and
+   report its exact
    commands, exits, and count. If the full suite requires live services, use the
    profile's `test_gate` or the touched subsystems instead.
 5. Dedicated read-only diff review (`AUD` lane): after lint and tests pass on

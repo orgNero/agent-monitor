@@ -3,10 +3,11 @@
 
 Usage:
     wf preflight [--items "<ids>"] [--repo r1,r2]
-    wf gate <repo> [--targeted] [--lint-only|--tests-only]
+    wf gate <repo> [--at <worktree>] [--targeted] [--lint-only|--tests-only]
                    [--min-tests N] [--allow-unknown-count] [--tail N]
     wf worktree add <batch> <repo> <item> <pinned-sha> [--lane L] [--no-link-env]
     wf worktree merge <batch> <repo> <target> <source...> [--message TEXT]
+                     [--no-abort|--leave-conflicts]
     wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
 
@@ -186,7 +187,6 @@ def load_profile(workspace: Path, default_board_root: Path) -> dict:
         "issues": {
             "adapter": _profile_get(raw, "issues.adapter"),
             "root": str(_abs(_profile_get(raw, "issues.root"), workspace)),
-            "root_path": _abs(_profile_get(raw, "issues.root"), workspace),
             "layout": layout,
             "state_field": state_field,
             "open_states": open_states,
@@ -352,7 +352,7 @@ def _repo_facts(name: str, origin: str, path: Path, declared: str | None) -> boo
         if is_git:
             head_full = git(path, "rev-parse", "HEAD").stdout.strip()
             branch = git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-            match = bool(declared_sha) and (
+            match = bool(declared_sha) and bool(head_full) and (
                 head_full.startswith(declared_sha) or declared_sha.startswith(head_full)
             )
             match = match and (base_branch is None or base_branch == branch)
@@ -504,6 +504,12 @@ def cmd_gate(args: argparse.Namespace) -> int:
     name = args.repo
     entry = repo_config(profile, name)
     path = repo_path_from_config(profile, name, entry)
+    if args.at:
+        path = Path(args.at).expanduser().resolve()
+        if not path.is_dir():
+            die(f"worktree path does not exist: {path}", 1)
+        if not _git_ok(path, "rev-parse", "--is-inside-work-tree"):
+            die(f"not a git work tree: {path}")
     if not path.is_dir():
         die(f"repo path does not exist: {path}", 1)
 
@@ -609,6 +615,31 @@ def _link_env_names(profile: dict, name: str) -> list[str]:
     return list(DEFAULT_LINK_ENV)
 
 
+def _dirty_ignoring_link_env(profile: dict, name: str, output: str) -> list[str]:
+    """Parse dirty paths, ignoring the symlinks ``worktree add`` creates."""
+    ignores = _link_env_names(profile, name)
+    kept: list[str] = []
+    for path in _parse_dirty(output):
+        if any(
+            path == item or path.startswith(item.rstrip("/") + "/")
+            for item in ignores
+        ):
+            continue
+        kept.append(path)
+    return kept
+
+
+def _unlink_link_env(profile: dict, name: str, path: Path) -> None:
+    """Remove only the ``link_env`` symlinks so ``worktree remove`` is not blocked."""
+    for rel in _link_env_names(profile, name):
+        dest = path / rel
+        if dest.is_symlink():
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+
+
 def cmd_worktree_add(args: argparse.Namespace) -> int:
     _check_component("batch", args.batch)
     _check_component("repo", args.repo)
@@ -697,9 +728,11 @@ def cmd_worktree_merge(args: argparse.Namespace) -> int:
     current = git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     if current != branch:
         die(f"worktree {path} is on {current!r}, expected {branch!r}", 1)
-    dirty = git(path, "status", "--porcelain").stdout.strip()
+    dirty = _dirty_ignoring_link_env(
+        profile, args.repo, git(path, "status", "--porcelain").stdout
+    )
     if dirty:
-        print(dirty)
+        print("\n".join(dirty))
         die(f"worktree {path} is dirty", 1)
 
     for source in args.sources:
@@ -716,6 +749,11 @@ def cmd_worktree_merge(args: argparse.Namespace) -> int:
             paths = [line for line in conflicted.stdout.splitlines() if line.strip()]
             for rel in paths:
                 print(f"CONFLICT: {rel}")
+            if args.no_abort:
+                print(
+                    f"MERGE: CONFLICT (left in progress; {len(paths)} conflicting paths)"
+                )
+                return 1
             git(path, "merge", "--abort")
             print(f"MERGE: FAILED (aborted; {len(paths)} conflicting paths)")
             return 1
@@ -849,10 +887,11 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
             status = git(path, "status", "--porcelain")
             if status.returncode != 0:
                 continue
-            if status.stdout.strip():
+            if _dirty_ignoring_link_env(profile, name, status.stdout):
                 continue
             if not _git_ok(repo_path, "merge-base", "--is-ancestor", branch, into):
                 continue
+            _unlink_link_env(profile, name, path)
             removed = git(repo_path, "worktree", "remove", str(path))
             if removed.returncode != 0:
                 sys.stdout.write(removed.stdout)
@@ -918,6 +957,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     gate = sub.add_parser("gate", help="Run a repo's lint and test gates.")
     gate.add_argument("repo", help="Repo name from the profile.")
+    gate.add_argument(
+        "--at",
+        "--worktree",
+        dest="at",
+        help="Run in this worktree path instead of repos.<repo>.path.",
+    )
     gate.add_argument("--targeted", action="store_true", help="Use test_gate_targeted.")
     modes = gate.add_mutually_exclusive_group()
     modes.add_argument("--lint-only", action="store_true", help="Run only the lint gate.")
@@ -949,6 +994,13 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("target")
     merge.add_argument("sources", nargs="+")
     merge.add_argument("--message", help="Merge message (single source only).")
+    merge.add_argument(
+        "--no-abort",
+        "--leave-conflicts",
+        dest="no_abort",
+        action="store_true",
+        help="Leave conflicts in progress for a pair-merge resolver.",
+    )
     merge.set_defaults(func=cmd_worktree_merge)
 
     base = wt_sub.add_parser("merge-base", help="Merge the review branch into a verified base.")

@@ -8,7 +8,7 @@ SKILL_ROOT = Path(__file__).resolve().parents[1]
 
 PROJECT_SPECIFIC = re.compile(
     r"example|t3\.13|journal|readonly-repo|repo-pipeline|domain-generic|"
-    r"\.venv/bin/python|/path/to/workspace|legacy_extract|repo-utils|"
+    r"\.venv/bin/python|/home/[^/\s]+/|legacy_extract|repo-utils|"
     r"prompts_dir",
     re.IGNORECASE,
 )

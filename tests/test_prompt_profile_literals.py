@@ -1,6 +1,7 @@
 """Tests for workflow prompt profile literals (stdlib only, no live services)."""
 
 import pathlib
+import re
 import unittest
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -12,11 +13,11 @@ PROMPTS = (
 )
 FORBIDDEN = (
     "example",
-    "/home/<user>/repos/",
     ".team-status/board",
     ".worktrees/",
     "prompts/_archive",
 )
+ABSOLUTE_HOME = re.compile(r"/home/[^/\s]+/")
 
 
 class PromptProfileLiteralsTest(unittest.TestCase):
@@ -31,6 +32,11 @@ class PromptProfileLiteralsTest(unittest.TestCase):
                         lowered,
                         f"{rel} contains profile literal {literal!r}",
                     )
+                match = ABSOLUTE_HOME.search(text)
+                self.assertIsNone(
+                    match,
+                    f"{rel} contains absolute home path {match.group(0) if match else ''}",
+                )
                 self.assertIn(
                     "wf preflight",
                     text,

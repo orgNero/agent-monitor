@@ -63,9 +63,11 @@ a green gate.
      CLOSEOUT: <path>`, take the interface from that closeout (and
      `git -C <repo> show <sha> --stat` if needed) instead of re-deriving it; if
      the landed upstream contract disagrees with your slice, report BLOCKED.
-4. Run the CI gate with the `wf` CLI:
-   `python3 ~/.config/opencode/wf gate <repo> --targeted` for
-   `TEST SCOPE: targeted`, or `wf gate <repo>` for the full suite. It prints the
+4. Run the CI gate with the `wf` CLI from your worktree:
+   `python3 ~/.config/opencode/wf gate <repo> --at <worktree> --targeted` for
+   `TEST SCOPE: targeted`, or `wf gate <repo> --at <worktree>` for the full
+   suite. `--at` makes the gate run in the worktree instead of the profile's
+   base checkout. It prints the
    exact lint/test commands, exit codes, raw output tails, and the test count —
    always surface command, exit, and count; never report a bare pass. If the
    repo's `AGENTS.md` names a different lint gate and the profile has no

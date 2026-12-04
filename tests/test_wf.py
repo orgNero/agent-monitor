@@ -169,6 +169,20 @@ class WfTestCase(unittest.TestCase):
         proc = self.run_wf("preflight", expect=0)
         self.assertIn("BASE-MATCH: no", proc.stdout)
 
+    def test_preflight_base_match_no_on_unborn_head(self):
+        unborn = pathlib.Path(self._td.name) / "unborn"
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(unborn)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.write_profile(
+            repos={"repo": {"path": str(unborn), "base": "HEAD@abc1234"}}
+        )
+        proc = self.run_wf("preflight", expect=0)
+        self.assertIn("BASE-MATCH: no", proc.stdout)
+
     def test_preflight_includes_workspace_repo(self):
         subprocess.run(
             ["git", "init", "-q", "-b", "main", str(self.ws)],
@@ -274,6 +288,22 @@ class WfTestCase(unittest.TestCase):
         proc = self.run_wf("gate", "repo", expect=0)
         self.assertIn("COUNT: 4", proc.stdout)
 
+    def test_gate_at_worktree_uses_worktree_cwd(self):
+        self.write_profile(repos={"repo": self.repo_entry(lint_gate="pwd")})
+        self.add_worktree("A")
+        path = (self.wt / "b" / "repo" / "A").resolve()
+        proc = self.run_wf("gate", "repo", "--at", str(path), "--lint-only", expect=0)
+        self.assertIn(f"PATH: {path}", proc.stdout)
+        self.assertIn(str(path), proc.stdout)
+        self.assertIn("RESULT: PASS", proc.stdout)
+
+    def test_gate_at_rejects_non_git_path(self):
+        self.write_profile(repos={"repo": self.repo_entry()})
+        plain = pathlib.Path(self._td.name) / "plain"
+        plain.mkdir()
+        proc = self.run_wf("gate", "repo", "--at", str(plain), expect=2)
+        self.assertIn("not a git work tree", proc.stderr)
+
     # ------------------------------------------------------------------
     # worktree add
     # ------------------------------------------------------------------
@@ -363,6 +393,45 @@ class WfTestCase(unittest.TestCase):
         (self.wt / "b" / "repo" / "T" / "untracked.txt").write_text("x", encoding="utf-8")
         proc = self.run_wf("worktree", "merge", "b", "repo", "T", "team/b/A", expect=1)
         self.assertIn("is dirty", proc.stderr)
+
+    def test_worktree_merge_conflict_no_abort_leaves_in_progress(self):
+        self.add_worktree("T")
+        self.add_worktree("A")
+        self.add_worktree("B")
+        commit_file(self.wt / "b" / "repo" / "A", "file.txt", "A\n", "A change")
+        commit_file(self.wt / "b" / "repo" / "B", "file.txt", "B\n", "B change")
+        self.run_wf("worktree", "merge", "b", "repo", "T", "team/b/A", expect=0)
+        target = self.wt / "b" / "repo" / "T"
+        proc = self.run_wf(
+            "worktree", "merge", "b", "repo", "T", "team/b/B", "--no-abort", expect=1
+        )
+        self.assertIn("CONFLICT: file.txt", proc.stdout)
+        self.assertIn("left in progress", proc.stdout)
+        merge_head = git(target, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        self.assertEqual(merge_head.returncode, 0)
+
+        git(target, "merge", "--abort")
+        alias = self.run_wf(
+            "worktree", "merge", "b", "repo", "T", "team/b/B",
+            "--leave-conflicts", expect=1,
+        )
+        self.assertIn("left in progress", alias.stdout)
+        merge_head = git(target, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        self.assertEqual(merge_head.returncode, 0)
+
+    def test_worktree_merge_ignores_link_env_symlinks(self):
+        (self.repo / ".venv").mkdir()
+        self.add_worktree("T")
+        self.add_worktree("A")
+        worktree = self.wt / "b" / "repo" / "A"
+        self.assertTrue((worktree / ".venv").is_symlink())
+        (worktree / "file.txt").write_text("A\n", encoding="utf-8")
+        git(worktree, "add", "file.txt")
+        git(worktree, "commit", "-q", "-m", "A change")
+        proc = self.run_wf(
+            "worktree", "merge", "b", "repo", "T", "team/b/A", expect=0
+        )
+        self.assertIn("MERGED: team/b/A ->", proc.stdout)
 
     def test_worktree_merge_message_only_with_one_source(self):
         self.add_worktree("T")
@@ -466,6 +535,22 @@ class WfTestCase(unittest.TestCase):
         )
         self.assertIn("BRANCH-DELETED: team/b/review", proc.stdout)
         self.assertFalse((self.wt / "b" / "repo" / "review").exists())
+
+    def test_worktree_prune_ignores_link_env_symlinks(self):
+        (self.repo / ".venv").mkdir()
+        self.add_worktree("A")
+        worktree = self.wt / "b" / "repo" / "A"
+        self.assertTrue((worktree / ".venv").is_symlink())
+        (worktree / "a.txt").write_text("a\n", encoding="utf-8")
+        git(worktree, "add", "a.txt")
+        git(worktree, "commit", "-q", "-m", "A")
+        self._merge_into_main("A")
+        proc = self.run_wf(
+            "worktree", "prune", "b", "--repo", "repo", "--into", "main", expect=0
+        )
+        self.assertIn(f"REMOVE: {worktree}", proc.stdout)
+        self.assertIn("PRUNED: 1 worktrees, 1 branches", proc.stdout)
+        self.assertFalse(worktree.exists())
 
 
 if __name__ == "__main__":

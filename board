@@ -19,6 +19,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board agent fail [--batch B] [--note T] [--evidence E]
   board pulse [--batch B] [--lane L] [--session S] [--tokens-in N --tokens-out N] "<activity>"
   board usage [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]
+             [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
   board use <batch>                            # bind an unbound session to a batch
   board --batch <id> ...                       # explicit batch target (safe for subagents)
   board A=r:th-022-029 C=d:81243ff             # lane=state[:evidence[:branch]]
@@ -213,11 +214,16 @@ def _batch_session_lanes(batch, doc):
     return smap
 
 
+EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
+
+
 def _sum_usage(doc):
     usage = doc.get("usage")
     if not isinstance(usage, dict) or not usage:
         return None
     tin = tout = tcache = treas = 0
+    peak_ctx = cache_drops = cold_in = steps = 0
+    has = dict.fromkeys(EXTRA, False)
     for rec in usage.values():
         if not isinstance(rec, dict):
             continue
@@ -225,9 +231,30 @@ def _sum_usage(doc):
         tout += int(rec.get("out") or 0)
         tcache += int(rec.get("cache") or 0)
         treas += int(rec.get("reasoning") or 0)
+        if rec.get("peak_ctx") is not None:
+            peak_ctx = max(peak_ctx, int(rec["peak_ctx"]))
+            has["peak_ctx"] = True
+        if rec.get("cache_drops") is not None:
+            cache_drops += int(rec["cache_drops"])
+            has["cache_drops"] = True
+        if rec.get("cold_in") is not None:
+            cold_in += int(rec["cold_in"])
+            has["cold_in"] = True
+        if rec.get("steps") is not None:
+            steps += int(rec["steps"])
+            has["steps"] = True
     if tin == 0 and tout == 0 and tcache == 0 and treas == 0:
         return None
-    return {"in": tin, "out": tout, "cache": tcache, "reasoning": treas}
+    out = {"in": tin, "out": tout, "cache": tcache, "reasoning": treas}
+    if has["peak_ctx"]:
+        out["peak_ctx"] = peak_ctx
+    if has["cache_drops"]:
+        out["cache_drops"] = cache_drops
+    if has["cold_in"]:
+        out["cold_in"] = cold_in
+    if has["steps"]:
+        out["steps"] = steps
+    return out
 
 
 def _parse_nonneg_int(flag, val):
@@ -774,7 +801,8 @@ def cmd_agent(a):
     print(f"{batch} A={lane['state']}{suffix}")
 
 
-def _record_usage(doc, sid, lane_id, now, tok_in, tok_out, tok_cache=0, tok_reasoning=0):
+def _record_usage(doc, sid, lane_id, now, tok_in, tok_out, tok_cache=0, tok_reasoning=0,
+                  peak_ctx=None, cache_drops=None, cold_in=None, steps=None):
     usage = doc.setdefault("usage", {})
     prev = usage.get(sid) if isinstance(usage.get(sid), dict) else {}
     rec = {
@@ -785,7 +813,14 @@ def _record_usage(doc, sid, lane_id, now, tok_in, tok_out, tok_cache=0, tok_reas
         "lane": lane_id or prev.get("lane") or "LEAD",
         "at": now,
     }
-    changed = any(prev.get(k) != rec[k] for k in ("in", "out", "cache", "reasoning", "lane"))
+    supplied = {"peak_ctx": peak_ctx, "cache_drops": cache_drops,
+                "cold_in": cold_in, "steps": steps}
+    for name in EXTRA:
+        val = supplied[name] if supplied[name] is not None else prev.get(name)
+        if val is not None:
+            rec[name] = int(val)
+    changed = any(rec.get(k) != prev.get(k)
+                  for k in ("in", "out", "cache", "reasoning", "lane") + EXTRA)
     usage[sid] = rec
     return changed
 
@@ -910,11 +945,14 @@ def cmd_usage(a):
         elif a[i] == "--session" and i + 1 < len(a):
             session_opt = a[i + 1]
             i += 2
-        elif a[i] in ("--in", "--out", "--cache", "--reasoning") and i + 1 < len(a):
-            tok[a[i][2:]] = _parse_nonneg_int(a[i], a[i + 1])
+        elif a[i] in ("--in", "--out", "--cache", "--reasoning",
+                      "--peak-ctx", "--cache-drops", "--cold-in", "--steps") and i + 1 < len(a):
+            tok[a[i][2:].replace("-", "_")] = _parse_nonneg_int(a[i], a[i + 1])
             i += 2
         else:
-            die(f"unknown usage argument {a[i]!r}; use [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]")
+            die(f"unknown usage argument {a[i]!r}; use [--batch B] [--lane L] [--session S] "
+                "--in N --out N [--cache N] [--reasoning N] [--peak-ctx N] "
+                "[--cache-drops N] [--cold-in N] [--steps N]")
 
     if "in" not in tok or "out" not in tok:
         die("usage needs both --in N and --out N")
@@ -959,6 +997,10 @@ def cmd_usage(a):
     changed = _record_usage(
         d, sid, resolved_lane, now,
         tok["in"], tok["out"], tok.get("cache", 0), tok.get("reasoning", 0),
+        peak_ctx=tok.get("peak_ctx"),
+        cache_drops=tok.get("cache_drops"),
+        cold_in=tok.get("cold_in"),
+        steps=tok.get("steps"),
     )
     if changed:
         # Preserve batch ts if already done so final usage sync doesn't resurrect stale/done age

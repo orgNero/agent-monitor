@@ -346,6 +346,53 @@ class AgentBoardTest(unittest.TestCase):
         idx = json.loads((self.state / "batches.json").read_text())
         b = [x for x in idx["batches"] if x["batch"] == "20261203-1215"][0]
         self.assertEqual(b["tokens"], {"in": 42000, "out": 6300, "cache": 60000, "reasoning": 3000})
+
+    def test_usage_records_cache_health_and_preserves_on_pulse(self):
+        self.run_board(
+            "init", "--batch", "20261203-1230", "--repo", "app",
+            "--lanes", "A=JIRA-60", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        self.run_board(
+            "usage", "--batch", "20261203-1230", "--session", "ses_impl",
+            "--in", "25000", "--out", "4000", "--peak-ctx", "72000",
+            "--cache-drops", "2", "--cold-in", "14000", "--steps", "9", sid=None,
+        )
+        doc = json.loads((self.state / "20261203-1230" / "status.json").read_text())
+        rec = doc["usage"]["ses_impl"]
+        self.assertEqual(rec["peak_ctx"], 72000)
+        self.assertEqual(rec["cache_drops"], 2)
+        self.assertEqual(rec["cold_in"], 14000)
+        self.assertEqual(rec["steps"], 9)
+        idx = json.loads((self.state / "batches.json").read_text())
+        b = [x for x in idx["batches"] if x["batch"] == "20261203-1230"][0]
+        self.assertEqual(b["tokens"], {
+            "in": 25000, "out": 4000, "cache": 0, "reasoning": 0,
+            "peak_ctx": 72000, "cache_drops": 2, "cold_in": 14000, "steps": 9,
+        })
+
+        # A later pulse carries only the legacy four counters and must not erase
+        # metrics it knows nothing about.
+        self.run_board(
+            "pulse", "--tokens-in", "26000", "--tokens-out", "4200",
+            "token sync", sid="ses_impl",
+        )
+        doc = json.loads((self.state / "20261203-1230" / "status.json").read_text())
+        rec = doc["usage"]["ses_impl"]
+        self.assertEqual(rec["in"], 26000)
+        self.assertEqual(rec["out"], 4200)
+        self.assertEqual(rec["cache"], 0)
+        self.assertEqual(rec["peak_ctx"], 72000)
+        self.assertEqual(rec["cache_drops"], 2)
+        self.assertEqual(rec["cold_in"], 14000)
+        self.assertEqual(rec["steps"], 9)
+
+        r = self.run_board(
+            "usage", "--batch", "20261203-1230", "--session", "ses_impl",
+            "--in", "1", "--out", "1", "--cache-drops", "-1", sid=None, expect=2,
+        )
+        self.assertIn("--cache-drops", r.stderr)
+
     def test_unknown_flags_rejected_per_command(self):
         # init: typo fails closed and creates nothing
         r = self.run_board(

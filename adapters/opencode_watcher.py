@@ -28,6 +28,7 @@ TERMINAL_STATES = frozenset({"d", "e", "x"})
 STALE_MS = 12 * 3600 * 1000
 RECENT_DONE_MS = 10 * 60 * 1000
 HEARTBEAT_REFRESH_SEC = 30.0
+CACHE_DROP_RATIO = 0.7
 BLOCKED_DIRS = frozenset({"briefs", "worktrees", "__pycache__"})
 
 SHELL_PATTERNS = (
@@ -282,6 +283,80 @@ def query_sessions(db_path, session_ids, part_sids=None):
         conn.close()
 
 
+def query_step_metrics(db_path, session_ids):
+    """Derive per-session cache-health metrics from assistant step rows.
+
+    OpenCode keeps only cumulative token totals on session_v2, so a prompt-cache
+    eviction is invisible there; per-step `tokens.cache.read` lives on
+    session_message. Returns {sid: {"peak_ctx", "cache_drops", "cold_in",
+    "steps"}} and omits any session with no assistant row carrying tokens, so
+    absence stays distinguishable from a real zero-drop session.
+
+    `cold_in` estimates the tokens a warm cache would have served on a step
+    whose cache read collapsed below CACHE_DROP_RATIO of the previous step's
+    context: `max(0, min(prev_ctx, ctx) - cr)` where `ctx = input + cache.read`
+    is the current prompt context and `prev_ctx` the previous one. Bounding by
+    both contexts keeps the estimate within the current step's uncached input
+    and within the previous step's actual context.
+
+    Known limitation: this only runs for sessions whose cumulative totals
+    changed in the same poll, so a session already at rest is not backfilled
+    with metrics until its next step.
+    """
+    if not session_ids or not db_path.is_file():
+        return {}
+    uri = f"file:{db_path}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return {}
+    try:
+        cur = conn.cursor()
+        out = {}
+        for sid in session_ids:
+            peak_ctx = cache_drops = cold_in = steps = 0
+            prev_ctx = 0
+            rows = cur.execute(
+                "SELECT data FROM session_message "
+                "WHERE session_id = ? AND type = 'assistant' ORDER BY seq",
+                (sid,),
+            )
+            for (data,) in rows:
+                try:
+                    payload = json.loads(data) if data else {}
+                except ValueError:
+                    continue
+                tokens = payload.get("tokens") if isinstance(payload, dict) else None
+                if not isinstance(tokens, dict):
+                    continue
+                try:
+                    cache = tokens.get("cache")
+                    cache = cache if isinstance(cache, dict) else {}
+                    inp = int(tokens.get("input") or 0)
+                    cr = int(cache.get("read") or 0)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                ctx = inp + cr
+                peak_ctx = max(peak_ctx, ctx)
+                steps += 1
+                if prev_ctx > 0 and cr < CACHE_DROP_RATIO * prev_ctx:
+                    cache_drops += 1
+                    cold_in += max(0, min(prev_ctx, ctx) - cr)
+                prev_ctx = ctx
+            if steps:
+                out[sid] = {
+                    "peak_ctx": peak_ctx,
+                    "cache_drops": cache_drops,
+                    "cold_in": cold_in,
+                    "steps": steps,
+                }
+        return out
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+
+
 def _clean_env(state_dir):
     env = {
         k: v for k, v in os.environ.items()
@@ -300,12 +375,21 @@ def send_pulse(board_bin, state_dir, batch, lane, sid, activity):
     )
 
 
-def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cache, tok_reasoning):
+def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cache, tok_reasoning,
+               metrics=None):
+    cmd = [
+        sys.executable, str(board_bin), "usage",
+        "--batch", batch, "--lane", lane, "--session", sid,
+        "--in", str(tok_in), "--out", str(tok_out),
+        "--cache", str(tok_cache), "--reasoning", str(tok_reasoning),
+    ]
+    if metrics:
+        for name in ("peak_ctx", "cache_drops", "cold_in", "steps"):
+            val = metrics.get(name)
+            if val is not None:
+                cmd.extend(["--" + name.replace("_", "-"), str(val)])
     subprocess.run(
-        [sys.executable, str(board_bin), "usage",
-         "--batch", batch, "--lane", lane, "--session", sid,
-         "--in", str(tok_in), "--out", str(tok_out),
-         "--cache", str(tok_cache), "--reasoning", str(tok_reasoning)],
+        cmd,
         env=_clean_env(state_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
     )
 
@@ -352,6 +436,7 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
             sent += 1
 
     active_usage_keys = set()
+    pending = []
     for bid, lid, sid in usage_targets:
         ukey = (bid, sid)
         active_usage_keys.add(ukey)
@@ -369,11 +454,19 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
             continue
         known = usage_cache.get(ukey) or existing_usage.get(ukey)
         if tup != known:
-            send_usage(board_bin, state_dir, bid, lid, sid, *tup)
-            usage_cache[ukey] = tup
-            sent += 1
+            pending.append((bid, lid, sid, ukey, tup))
         elif ukey not in usage_cache:
             usage_cache[ukey] = tup
+
+    if pending:
+        try:
+            metrics = query_step_metrics(db_path, [sid for _, _, sid, _, _ in pending])
+        except sqlite3.Error:
+            metrics = {}
+        for bid, lid, sid, ukey, tup in pending:
+            send_usage(board_bin, state_dir, bid, lid, sid, *tup, metrics.get(sid))
+            usage_cache[ukey] = tup
+            sent += 1
 
     for stale_key in list(cache.keys()):
         if stale_key not in active_keys:

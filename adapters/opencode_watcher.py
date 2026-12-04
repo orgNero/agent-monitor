@@ -27,6 +27,7 @@ DEFAULT_DB = pathlib.Path.home() / ".local/share/opencode/opencode.db"
 TERMINAL_STATES = frozenset({"d", "e", "x"})
 STALE_MS = 12 * 3600 * 1000
 RECENT_DONE_MS = 10 * 60 * 1000
+RELAUNCH_GRACE_MS = 60_000
 HEARTBEAT_REFRESH_SEC = 30.0
 CACHE_DROP_RATIO = 0.7
 BLOCKED_DIRS = frozenset({"briefs", "worktrees", "__pycache__"})
@@ -186,8 +187,25 @@ def _load_sessions_map(state_dir):
         return {}
 
 
+def _last_state_transition_ms(lane):
+    """Return the newest board state transition for a lane (0 if it never reopened).
+
+    Only events carrying `from` are transitions; init and pulse/decision events do not.
+    """
+    last = 0
+    for ev in lane.get("history") or []:
+        if not isinstance(ev, dict) or not ev.get("from"):
+            continue
+        try:
+            at = int(ev.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        last = max(last, at)
+    return last
+
+
 def collect_targets(state_dir):
-    """Return (pulse_targets, usage_targets, existing_usage) across active & recently done runs."""
+    """Return (pulse_targets, usage_targets, existing_usage, batch_meta) across active & recently done runs."""
     now_ms = int(time.time() * 1000)
     sess_by_batch = {}
     for sid, bid in _load_sessions_map(state_dir).items():
@@ -196,10 +214,11 @@ def collect_targets(state_dir):
     pulse_targets = []
     usage_targets = []
     existing_usage = {}
+    batch_meta = {}
     try:
         entries = list(state_dir.iterdir())
     except OSError:
-        return pulse_targets, usage_targets, existing_usage
+        return pulse_targets, usage_targets, existing_usage, batch_meta
 
     for entry in entries:
         if not entry.is_dir() or entry.name.startswith(".") or entry.name in BLOCKED_DIRS:
@@ -221,8 +240,9 @@ def collect_targets(state_dir):
             continue
 
         bid = doc.get("batch") or entry.name
+        lead_sids = list(sess_by_batch.get(bid, []))
         smap = {}
-        for lsid in sess_by_batch.get(bid, []):
+        for lsid in lead_sids:
             smap[lsid] = "LEAD"
         for lane in doc.get("lanes") or []:
             lid = lane.get("id", "")
@@ -234,9 +254,10 @@ def collect_targets(state_dir):
             if sid:
                 smap[sid] = lid
                 if is_live and lane.get("state") not in TERMINAL_STATES:
-                    pulse_targets.append((bid, lid, sid))
+                    pulse_targets.append((bid, lid, sid, _last_state_transition_ms(lane)))
         for sid, lid in smap.items():
             usage_targets.append((bid, lid, sid))
+        batch_meta[bid] = {"leads": lead_sids, "recorded": set(smap.keys())}
         usage_doc = doc.get("usage")
         if isinstance(usage_doc, dict):
             for sid, rec in usage_doc.items():
@@ -247,7 +268,7 @@ def collect_targets(state_dir):
                         int(rec.get("cache") or 0),
                         int(rec.get("reasoning") or 0),
                     )
-    return pulse_targets, usage_targets, existing_usage
+    return pulse_targets, usage_targets, existing_usage, batch_meta
 
 
 def query_sessions(db_path, session_ids, part_sids=None):
@@ -281,6 +302,41 @@ def query_sessions(db_path, session_ids, part_sids=None):
         return out
     finally:
         conn.close()
+
+
+def find_relaunched_session(db_path, lead_sids, after_ms, excluded_sids):
+    """Return the single unrecorded child of a lead launched after `after_ms`.
+
+    Read-only and optimistic: returns None on zero or multiple candidates, on
+    any sqlite error, or when there is nothing to query.
+    """
+    if not lead_sids or not db_path.is_file():
+        return None
+    excluded = {sid for sid in excluded_sids or () if sid}
+    leads = [sid for sid in lead_sids if sid]
+    if not leads:
+        return None
+    uri = f"file:{db_path}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return None
+    try:
+        placeholders = ", ".join("?" for _ in leads)
+        rows = conn.execute(
+            "SELECT id FROM session_v2 WHERE parent_id IN (" + placeholders + ") "
+            "AND COALESCE(time_busy, time_updated, 0) > ?",
+            (*leads, int(after_ms or 0)),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    candidates = [row[0] for row in rows if row[0] and row[0] not in excluded
+                  and row[0] not in leads]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
 
 
 def query_step_metrics(db_path, session_ids):
@@ -375,6 +431,19 @@ def send_pulse(board_bin, state_dir, batch, lane, sid, activity):
     )
 
 
+def rekey_session(board_bin, state_dir, batch, lane, sid):
+    """Ask the board CLI to repoint a lane at a relaunched child (atomic under the board lock)."""
+    try:
+        r = subprocess.run(
+            [sys.executable, str(board_bin), "--batch", batch, "--session", lane, sid],
+            env=_clean_env(state_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
 def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cache, tok_reasoning,
                metrics=None):
     cmd = [
@@ -397,13 +466,13 @@ def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cach
 def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
     if usage_cache is None:
         usage_cache = {}
-    pulse_targets, usage_targets, existing_usage = collect_targets(state_dir)
+    pulse_targets, usage_targets, existing_usage, batch_meta = collect_targets(state_dir)
     if not pulse_targets and not usage_targets:
         cache.clear()
         usage_cache.clear()
         return 0
 
-    pulse_sids = {sid for _, _, sid in pulse_targets}
+    pulse_sids = {sid for _, _, sid, _ in pulse_targets}
     all_sids = sorted(pulse_sids | {sid for _, _, sid in usage_targets})
     try:
         snap = query_sessions(db_path, all_sids, part_sids=pulse_sids)
@@ -413,12 +482,39 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
     now_mono = time.monotonic()
     sent = 0
     active_keys = set()
-    for bid, lid, sid in pulse_targets:
-        key = (bid, lid, sid)
-        active_keys.add(key)
+    claimed = set()
+    for bid, lid, sid, transition_ms in pulse_targets:
         row_pair = snap.get(sid)
         if not row_pair:
             continue
+        sess_row = row_pair[0]
+        time_busy = sess_row["time_busy"] or 0
+        time_idle = sess_row["time_idle"] or 0
+        time_upd = sess_row["time_updated"] or 0
+        if bool(time_idle) and time_idle >= time_busy and transition_ms > time_upd:
+            # The lane was reopened after its recorded child went idle: that child
+            # is finished, so look for the replacement launched by the lead.
+            meta = batch_meta.get(bid) or {}
+            excluded = set(meta.get("recorded") or ()) | {sid}
+            alt = find_relaunched_session(
+                db_path,
+                meta.get("leads") or [],
+                max(time_upd, transition_ms - RELAUNCH_GRACE_MS),
+                excluded,
+            )
+            alt_pair = None
+            if alt and alt not in claimed and alt not in excluded:
+                alt_pair = query_sessions(db_path, [alt], part_sids={alt}).get(alt)
+            if alt_pair and rekey_session(board_bin, state_dir, bid, lid, alt):
+                claimed.add(alt)
+                snap[alt] = alt_pair
+                usage_targets.append((bid, lid, alt))
+                sid, row_pair = alt, alt_pair
+            else:
+                # Ambiguous or unfixable relaunch: never pulse the finished child.
+                continue
+        key = (bid, lid, sid)
+        active_keys.add(key)
         activity, is_running, db_upd = classify_session(*row_pair)
         prev = cache.get(key)
         should_send = False

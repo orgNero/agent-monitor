@@ -212,6 +212,47 @@ It polls only active, non-terminal lanes that have a `session` recorded, classif
 
 ---
 
+## Workflows (`workflows/`)
+
+`workflows/` is an optional, git-tracked copy of the OpenCode workflow stack: the `/team` and `/ship` commands, the seven subagent definitions, and the `feature-brief` skill (scripts, templates, references, and tests). Versioning them here gives prompt and script changes commit history, review, and CI. `board` stays standalone — nothing under `workflows/` is required to use `board`, `index.html`, or `brief.html`.
+
+```text
+workflows/
+├── commands/{team,ship}.md
+├── agents/{brief-writer,explorer,implementer,lead,register-sync,reviewer,shipper}.md
+├── skills/feature-brief/{SKILL.md,scripts/,resources/,references/,tests/}
+├── install.py
+└── opencode.permissions.jsonc
+```
+
+### Install / check / uninstall
+
+`workflows/install.py` is stdlib-only and links the managed files into a live OpenCode config. It creates per-file symlinks for `commands/*.md` and `agents/*.md` (so unrelated user files can coexist) and one directory symlink for `skills/feature-brief`.
+
+```bash
+python3 workflows/install.py --dry-run   # show planned actions, write nothing
+python3 workflows/install.py             # link into ~/.config/opencode (default target)
+python3 workflows/install.py --check     # verify every managed link
+python3 workflows/install.py --uninstall # remove only links pointing into this repo
+python3 workflows/install.py --target /path/to/opencode-config   # alternate target
+```
+
+- **Backups:** before replacing an existing regular file, directory, or foreign symlink, the installer moves it to `<target>/.agent-board-backup-<YYYYMMDD-HHMMSS>/<relpath>`. It never overwrites a non-symlink without a backup, and never touches unrelated files or `opencode.jsonc`.
+- **Idempotent:** re-running install leaves already-correct links untouched (`OK`) and creates no extra backups. `--check` exits `0` only when every managed link resolves into this checkout; `--uninstall` skips regular files, foreign symlinks, and backup directories.
+- **Symlink caveat:** the live config points straight into this checkout, so checking out a different `agent-board` branch (or editing `workflows/`) changes the live OpenCode configuration byte-for-byte. Run `--check` after switching branches if you rely on a specific workflow revision.
+- **Permissions are manual:** `workflows/opencode.permissions.jsonc` is a documented snippet for the `build` agent (deny all subagents, allow `explorer`). Merge it into your `opencode.jsonc` by hand; the installer never writes that file.
+
+### Workflow tests
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
+```
+
+The workflow skill tests are stdlib `unittest` (ported from the original pytest suite), so CI needs no extra dependencies.
+
+---
+
 ## Cross-Agent Isolation Guardrails
 
 1. **Session ownership (`sessions.json`):** every `init` / `register` / `agent start` binds the active session ID (`AGENT_BOARD_SESSION_ID`, or auto-detected `OPENCODE_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_SESSION_ID`) to that run.

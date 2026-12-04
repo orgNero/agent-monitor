@@ -1,0 +1,26 @@
+// agent-board workflow permissions snippet.
+//
+// Merge the block below into your own ~/.config/opencode/opencode.jsonc by
+// hand. workflows/install.py never writes opencode.jsonc: it only manages the
+// commands/, agents/, and skills/feature-brief links.
+//
+// Purpose: keep the default `build` agent from spawning arbitrary subagents
+// while allowing it to delegate exploration to the read-only `explorer` agent.
+{
+  "agents": {
+    "build": {
+      "permissions": [
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "explorer",
+          "effect": "allow"
+        }
+      ]
+    }
+  }
+}

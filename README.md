@@ -228,9 +228,15 @@ It polls only active, non-terminal lanes that have a `session` recorded, classif
 # Push token totals for any session belonging to a batch (child lane or LEAD)
 .team-status/board usage --batch <id> --session <sid> --in 125000 --out 8400 --cache 900000 --reasoning 12000
 
+# Optionally attach per-session context/cache-health metrics (all optional):
+.team-status/board usage --batch <id> --session <sid> --in 125000 --out 8400 --cache 900000 \
+  --peak-ctx 84000 --cache-drops 2 --cold-in 41000 --steps 22
+
 # Or attach token totals directly to a child pulse
 .team-status/board pulse --tokens-in 42000 --tokens-out 3100 "running tests"
 ```
+
+`status.json` keeps the four legacy per-session keys (`in`, `out`, `cache`, `reasoning`) and accepts four **optional** cache-health keys without breaking older files: `peak_ctx` (max `input + cache_read` over the session's steps), `cache_drops` (steps where `cache_read` collapsed below 0.7× the previous context), `cold_in` (estimated extra uncached input caused by those drops), and `steps` (assistant step count). Roll-ups stay four-key when no session reports them, so external consumers of the documented shape see no drift; the dashboard only paints its cache-health warning when `cache_drops > 0` or when a record actually carries these metrics and its cache % is below 90.
 
 ---
 

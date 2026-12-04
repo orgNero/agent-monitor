@@ -561,12 +561,41 @@ def _check_and_warn_overlaps(batch, item_ids, repo_names, allow_overlap=False):
             die(f"{msg}; exclude overlapping items or pass --allow-overlap")
 
 
+def _expand_path(value, base):
+    path = pathlib.Path(value).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def _worktrees_root():
+    """Worktree root: env > profile worktrees.root > ROOT.parent/.worktrees.
+
+    The profile read is tolerant so a malformed profile never stops serve; this
+    mirrors the briefs-link resolver rather than load_project_profile().
+    """
+    env = os.environ.get("AGENT_BOARD_WORKTREES") or os.environ.get("BOARD_WORKTREES")
+    if env:
+        return pathlib.Path(env)
+    try:
+        raw = json.loads((ROOT / "project.json").read_text())
+        value = raw["worktrees"]["root"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ROOT.parent / ".worktrees"
+    if not isinstance(value, str) or not value.strip():
+        return ROOT.parent / ".worktrees"
+    ws_raw = raw.get("workspace_root")
+    ws_base = ROOT.parent
+    if isinstance(ws_raw, str) and ws_raw.strip():
+        ws_base = _expand_path(ws_raw, ROOT.parent)
+    return _expand_path(value, ws_base)
+
+
 def _normalize_worktree(val):
-    wt_root = pathlib.Path(
-        os.environ.get("AGENT_BOARD_WORKTREES")
-        or os.environ.get("BOARD_WORKTREES")
-        or str(ROOT.parent / ".worktrees")
-    )
+    wt_root = _worktrees_root()
     norm = val[2:] if val.startswith("./") else val
     if norm.startswith(".worktrees/"):
         norm = str(wt_root / norm[len(".worktrees/"):])
@@ -1069,6 +1098,55 @@ def load_project_profile():
         die(f"invalid project profile at {path}: issues.layout must be one of "
             f"{', '.join(sorted(PROJECT_LAYOUTS))}, got {layout!r}")
 
+    workspace_raw = raw.get("workspace_root")
+    if workspace_raw is None:
+        workspace_root = ROOT.parent
+    elif not isinstance(workspace_raw, str) or not workspace_raw.strip():
+        die(f"invalid project profile at {path}: workspace_root must be a non-empty string")
+    else:
+        workspace_root = _expand_path(workspace_raw, ROOT.parent)
+
+    board_raw = _profile_get(raw, "board.root")
+    if board_raw is None:
+        board_root = ROOT
+    elif not isinstance(board_raw, str) or not board_raw.strip():
+        die(f"invalid project profile at {path}: board.root must be a non-empty string")
+    else:
+        board_root = _expand_path(board_raw, workspace_root)
+
+    worktrees_raw = _profile_get(raw, "worktrees.root")
+    if worktrees_raw is None:
+        worktrees_root = ROOT.parent / ".worktrees"
+    elif not isinstance(worktrees_raw, str) or not worktrees_raw.strip():
+        die(f"invalid project profile at {path}: worktrees.root must be a non-empty string")
+    else:
+        worktrees_root = _expand_path(worktrees_raw, workspace_root)
+
+    state_field = _profile_get(raw, "issues.state_field") or "state"
+    if not isinstance(state_field, str) or not state_field.strip():
+        die(f"invalid project profile at {path}: issues.state_field must be a non-empty string")
+    open_states_raw = _profile_get(raw, "issues.open_states")
+    if open_states_raw is None:
+        open_states = ["open", "in-progress"]
+    elif isinstance(open_states_raw, str):
+        open_states = [s.strip() for s in open_states_raw.split(",") if s.strip()]
+    elif isinstance(open_states_raw, list) and all(isinstance(s, str) for s in open_states_raw):
+        open_states = [s for s in open_states_raw if s]
+    else:
+        die(f"invalid project profile at {path}: issues.open_states must be a string or list")
+
+    index_raw = _profile_get(raw, "issues.index")
+    if index_raw is None:
+        index = None
+    elif not isinstance(index_raw, str) or not index_raw.strip():
+        die(f"invalid project profile at {path}: issues.index must be a non-empty string")
+    else:
+        index = str(pathlib.Path(index_raw).expanduser())
+
+    id_regex = _profile_get(raw, "issues.id_regex")
+    if id_regex is not None and (not isinstance(id_regex, str) or not id_regex.strip()):
+        die(f"invalid project profile at {path}: issues.id_regex must be a non-empty string")
+
     briefs_dir = pathlib.Path(_profile_get(raw, "briefs.dir")).expanduser()
     archive = _profile_get(raw, "briefs.archive_dir")
     if archive is None:
@@ -1085,13 +1163,20 @@ def load_project_profile():
         "schema_version": 1,
         "project": project,
         "profile": str(path),
+        "workspace_root": str(workspace_root),
+        "board": {"root": str(board_root)},
         "issues": {
             "adapter": _profile_get(raw, "issues.adapter"),
             "root": str(pathlib.Path(_profile_get(raw, "issues.root")).expanduser()),
             "layout": layout,
+            "state_field": state_field,
+            "open_states": open_states,
+            "index": index,
+            "id_regex": id_regex,
         },
         "briefs": {"dir": str(briefs_dir), "archive_dir": str(archive_dir)},
         "closeout": {"adapter": _profile_get(raw, "closeout.adapter")},
+        "worktrees": {"root": str(worktrees_root)},
         "repos": dict(repos),
     }
 
@@ -1106,6 +1191,9 @@ def cmd_project(a):
     rows = [
         ("project", profile["project"]),
         ("profile", profile["profile"]),
+        ("workspace", profile["workspace_root"]),
+        ("board", profile["board"]["root"]),
+        ("worktrees", profile["worktrees"]["root"]),
         ("issues", f"{profile['issues']['adapter']} ({profile['issues']['layout']}) {profile['issues']['root']}"),
         ("briefs", profile["briefs"]["dir"]),
         ("archive", profile["briefs"]["archive_dir"]),
@@ -1267,11 +1355,7 @@ def ensure_links():
                 pass
         link("briefs", src)
 
-    wt = pathlib.Path(
-        os.environ.get("AGENT_BOARD_WORKTREES")
-        or os.environ.get("BOARD_WORKTREES")
-        or str(ROOT.parent / ".worktrees")
-    )
+    wt = _worktrees_root()
     if wt.is_dir():
         link("worktrees", wt)
 

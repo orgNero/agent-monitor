@@ -504,7 +504,10 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
             )
             alt_pair = None
             if alt and alt not in claimed and alt not in excluded:
-                alt_pair = query_sessions(db_path, [alt], part_sids={alt}).get(alt)
+                try:
+                    alt_pair = query_sessions(db_path, [alt], part_sids={alt}).get(alt)
+                except sqlite3.Error:
+                    alt_pair = None
             if alt_pair and rekey_session(board_bin, state_dir, bid, lid, alt):
                 claimed.add(alt)
                 snap[alt] = alt_pair

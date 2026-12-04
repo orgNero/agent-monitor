@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import pathlib
@@ -11,6 +12,14 @@ import unittest
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
 WATCHER_BIN = REPO_DIR / "adapters" / "opencode_watcher.py"
+
+
+def _load_watcher_module():
+    spec = importlib.util.spec_from_file_location(
+        "opencode_watcher_under_test", WATCHER_BIN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class OpenCodeWatcherTest(unittest.TestCase):
@@ -186,6 +195,46 @@ class OpenCodeWatcherTest(unittest.TestCase):
         self.assertNotIn("activity", lane)
         self.assertNotIn("ses_new1", doc.get("usage", {}))
         self.assertNotIn("ses_new2", doc.get("usage", {}))
+
+    def test_self_heal_query_error_does_not_propagate_from_poll_once(self):
+        """A transient sqlite error in the self-heal lookup is swallowed.
+
+        The snapshot query is already guarded; the follow-up query for the
+        relaunched session must be too, or one transient sqlite3.Error kills the
+        daemon loop and stops every pulse.
+        """
+        self._relaunched_lane_setup()
+        watcher = _load_watcher_module()
+        original_query = watcher.query_sessions
+        original_find = watcher.find_relaunched_session
+        calls = []
+
+        def fake_query(_db_path, session_ids, part_sids=None):
+            calls.append((list(session_ids), part_sids))
+            if len(calls) == 1:
+                return {"ses_old": ({
+                    "time_busy": 0,
+                    "time_idle": 1,
+                    "time_updated": 0,
+                    "tokens_input": 0,
+                    "tokens_output": 0,
+                    "tokens_cache_read": 0,
+                    "tokens_reasoning": 0,
+                }, None)}
+            raise sqlite3.Error("transient self-heal lookup failure")
+
+        watcher.query_sessions = fake_query
+        watcher.find_relaunched_session = lambda *a, **k: "ses_alt"
+        try:
+            sent = watcher.poll_once(
+                self.board, self.state, self.db_path, {}, {})
+        finally:
+            watcher.query_sessions = original_query
+            watcher.find_relaunched_session = original_find
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][0], ["ses_alt"])
 
     def test_watcher_keeps_recorded_session_that_is_still_busy(self):
         batch, transition_ms = self._relaunched_lane_setup()

@@ -12,13 +12,36 @@ PROMPTS = (
     "workflows/agents/lead.md",
     "workflows/agents/register-sync.md",
 )
-# register-sync.md joins PREFLIGHT_PROMPTS once BUG-011 replaces its absolute script invocation.
 PREFLIGHT_PROMPTS = (
     "workflows/commands/team.md",
     "workflows/commands/ship.md",
     "workflows/agents/shipper.md",
     "workflows/agents/lead.md",
+    "workflows/agents/register-sync.md",
 )
+# Pin each binding paragraph, not just any `wf preflight` mention: a bare
+# substring passes on stray prose (removing a prompt's binding paragraph would
+# not fail), so anchor the full invocation and the SKILL_DIR binding where the
+# prompt owns one.
+PREFLIGHT_BINDINGS = {
+    "workflows/commands/team.md": (
+        "run `python3 ~/.config/opencode/wf preflight`",
+    ),
+    "workflows/commands/ship.md": (
+        '`python3 ~/.config/opencode/wf preflight --items "<ID>" --repo "<repo>"`',
+    ),
+    "workflows/agents/shipper.md": (
+        "`python3 ~/.config/opencode/wf preflight --items <ID> --repo <repo>`",
+    ),
+    "workflows/agents/lead.md": (
+        "Run `python3 ~/.config/opencode/wf preflight` once and parse its stable",
+        'SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"',
+    ),
+    "workflows/agents/register-sync.md": (
+        "`python3 ~/.config/opencode/wf preflight` once (the same",
+        'SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"',
+    ),
+}
 FORBIDDEN = (
     "example",
     ".team-status/board",
@@ -48,11 +71,12 @@ class PromptProfileLiteralsTest(unittest.TestCase):
                     match,
                     f"{rel} contains absolute home path {match.group(0) if match else ''}",
                 )
-                self.assertIn(
-                    "wf preflight",
-                    text,
-                    f"{rel} does not bind the profile with wf preflight",
-                )
+                for snippet in PREFLIGHT_BINDINGS[rel]:
+                    self.assertIn(
+                        snippet,
+                        text,
+                        f"{rel} does not bind the profile: missing {snippet!r}",
+                    )
 
 
 class PromptReadBudgetMarkersTest(unittest.TestCase):

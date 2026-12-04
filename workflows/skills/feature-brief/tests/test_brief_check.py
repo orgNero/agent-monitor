@@ -165,6 +165,60 @@ updated: 2026-12-03 11:00
         self.assertTrue(any("WARN  must-read:" in w for w in rep.warns))
         self.assertTrue(any("WARN  code-paste:" in w for w in rep.warns))
 
+    def test_path_re_accepts_non_python_extensions(self):
+        no_ref = VALID_FULL.replace(
+            "- `src/foo.py` — `bar():L10-L25`", "- `src/main.go`"
+        )
+        rep, _ = check(self.write_brief(no_ref, "go_noref.md"))
+        self.assertTrue(
+            any("WARN  coordinates:" in w and "src/main.go" in w for w in rep.warns),
+            rep.warns,
+        )
+
+        with_ref = VALID_FULL.replace(
+            "- `src/foo.py` — `bar():L10-L25`",
+            "- `src/main.go` — `handler():L10-L25`",
+        )
+        rep, _ = check(self.write_brief(with_ref, "go_ref.md"))
+        self.assertFalse(any("src/main.go" in w for w in rep.warns), rep.warns)
+
+        extensions = (
+            "go", "rs", "java", "rb", "cs", "cpp", "c", "kt", "php",
+            "swift", "scala", "sh",
+        )
+        for ext in extensions:
+            with self.subTest(ext=ext):
+                text = VALID_FULL.replace(
+                    "- `src/foo.py` — `bar():L10-L25`",
+                    f"- `src/main.{ext}`",
+                )
+                rep, _ = check(self.write_brief(text, f"main_{ext}.md"))
+                self.assertTrue(
+                    any(
+                        "WARN  coordinates:" in w and f"src/main.{ext}" in w
+                        for w in rep.warns
+                    ),
+                    f"{ext}: {rep.warns}",
+                )
+
+    def test_wikilink_check_can_be_warned_or_disabled(self):
+        p = self.write_brief(VALID_FULL + "\nSee [[Other Note]].\n", "wikilinks.md")
+
+        rep, _ = check(p)
+        self.assertTrue(any("ERROR wikilink:" in e for e in rep.errors))
+
+        rep, _ = check(p, wikilinks="warn")
+        self.assertTrue(any("WARN  wikilink:" in w for w in rep.warns))
+        self.assertEqual(rep.errors, [])
+
+        rep, _ = check(p, wikilinks="off")
+        self.assertFalse(any("wikilink" in e for e in rep.errors))
+        self.assertFalse(any("wikilink" in w for w in rep.warns))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main([str(p), "--wikilinks", "off"]), 0)
+
     def test_cli_exit_codes(self):
         p = self.write_brief(VALID_FULL)
         out = io.StringIO()

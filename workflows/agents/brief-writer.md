@@ -54,8 +54,13 @@ autonomous, so you cannot ask the operator questions directly.
      in `REPO:` as `<repo1> → <repo2>`.
    - **One-shot write & verify (never micro-trim):**
      1. Write the full brief in one `write` call.
-     2. Run the one-shot checker:
-        `python3 /home/<user>/.config/opencode/skills/feature-brief/scripts/brief_check.py <brief-path>`
+     2. Run the one-shot checker from the skill's own install directory
+        (`$SKILL_DIR` = the `Base directory for this skill:` path reported when
+        `feature-brief` loads):
+        `python3 "$SKILL_DIR/scripts/brief_check.py" <brief-path>`
+        Add `--wikilinks off` when the profile's `issues.adapter` is not
+        `obsidian-frontmatter` (the default `error` assumes export-ready
+        Obsidian notes).
      3. If it reports any `ERROR` (or a clear fixable defect), make **at most
         one** combined `edit` pass fixing everything reported and re-run
         `brief_check.py` once.

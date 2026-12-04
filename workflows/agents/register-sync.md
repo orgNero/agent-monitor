@@ -1,7 +1,6 @@
 ---
 description: Applies the batched Obsidian issue-note close-out and brief archiving for a team run
 mode: subagent
-model: opencode-go/claude-haiku-5-5
 permissions:
   - action: question
     resource: "*"

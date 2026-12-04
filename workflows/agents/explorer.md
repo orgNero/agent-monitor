@@ -1,7 +1,6 @@
 ---
 description: Read-only codebase explorer. Use for broad discovery, "where/how is X", call-site mapping, and cross-file tracing before editing.
 mode: subagent
-model: opencode-go/claude-haiku-5-5
 steps: 20
 permissions:
   - action: edit

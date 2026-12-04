@@ -674,15 +674,23 @@ class AgentBoardTest(unittest.TestCase):
         data = json.loads(r.stdout)
         self.assertEqual(
             list(data),
-            ["schema_version", "project", "profile", "issues", "briefs", "closeout", "repos"],
+            ["schema_version", "project", "profile", "workspace_root", "board",
+             "issues", "briefs", "closeout", "worktrees", "repos"],
         )
         self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["project"], "agent-board")
         self.assertEqual(data["profile"], str(self.state / "project.json"))
+        self.assertEqual(data["workspace_root"], str(self.ws))
+        self.assertEqual(data["board"], {"root": str(self.state)})
+        self.assertEqual(data["worktrees"], {"root": str(self.wt)})
         self.assertEqual(data["issues"], {
             "adapter": "obsidian-frontmatter",
             "root": str(self.ws / "vault"),
             "layout": "flat",
+            "state_field": "state",
+            "open_states": ["open", "in-progress"],
+            "index": None,
+            "id_regex": None,
         })
         self.assertEqual(data["briefs"], {
             "dir": str(self.briefs),
@@ -752,6 +760,114 @@ class AgentBoardTest(unittest.TestCase):
         self.run_board("serve", expect=0)
         self.assertEqual(link.resolve(), self.briefs.resolve())
         self.assertEqual((self.state / "briefs-root").read_text().strip(), str(second))
+
+    def test_project_json_exposes_profile_fields(self):
+        ext_td = tempfile.TemporaryDirectory()
+        self.addCleanup(ext_td.cleanup)
+        ext = pathlib.Path(ext_td.name)
+        issues = {
+            "adapter": "obsidian-frontmatter",
+            "root": str(self.ws / "vault"),
+            "layout": "nested",
+            "state_field": "status",
+            "open_states": ["open", "needs-triage"],
+            "index": "~/vault/search.db",
+            "id_regex": r"BUG-\d+",
+        }
+        self._write_project_profile(
+            workspace_root=str(ext / "ws"),
+            board={"root": str(ext / "board")},
+            worktrees={"root": str(ext / "wt")},
+            issues=issues,
+        )
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(
+            list(data),
+            ["schema_version", "project", "profile", "workspace_root", "board",
+             "issues", "briefs", "closeout", "worktrees", "repos"],
+        )
+        self.assertEqual(data["workspace_root"], str((ext / "ws").resolve()))
+        self.assertEqual(data["board"], {"root": str((ext / "board").resolve())})
+        self.assertEqual(data["worktrees"], {"root": str((ext / "wt").resolve())})
+        self.assertEqual(data["issues"], {
+            "adapter": "obsidian-frontmatter",
+            "root": str(self.ws / "vault"),
+            "layout": "nested",
+            "state_field": "status",
+            "open_states": ["open", "needs-triage"],
+            "index": str(pathlib.Path("~/vault/search.db").expanduser()),
+            "id_regex": r"BUG-\d+",
+        })
+        r = self.run_board("project", expect=0)
+        self.assertIn("workspace", r.stdout)
+        self.assertIn(str((ext / "ws").resolve()), r.stdout)
+        self.assertIn(str((ext / "board").resolve()), r.stdout)
+        self.assertIn(str((ext / "wt").resolve()), r.stdout)
+
+    def test_project_json_defaults_for_optional_fields(self):
+        self._write_project_profile()
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(data["workspace_root"], str(self.ws))
+        self.assertEqual(data["board"], {"root": str(self.state)})
+        self.assertEqual(data["worktrees"], {"root": str(self.wt)})
+        self.assertEqual(data["issues"]["state_field"], "state")
+        self.assertEqual(data["issues"]["open_states"], ["open", "in-progress"])
+        self.assertIsNone(data["issues"]["index"])
+        self.assertIsNone(data["issues"]["id_regex"])
+
+    def test_ensure_links_uses_profile_worktrees_root(self):
+        ext_td = tempfile.TemporaryDirectory()
+        self.addCleanup(ext_td.cleanup)
+        ext = pathlib.Path(ext_td.name)
+        env_wt = self.ws / "env-worktrees"
+        env_wt.mkdir()
+        self.run_board(
+            "agent", "start", "--repo", "app", "--task", "link check",
+            "--id", "agent-links-wt", expect=0,
+        )
+        link = self.state / "worktrees"
+
+        self._write_project_profile(worktrees={"root": str(ext)})
+        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": ""}, expect=0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), ext.resolve())
+
+        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": str(env_wt)}, expect=0)
+        self.assertEqual(link.resolve(), env_wt.resolve())
+
+        self._write_project_profile()
+        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": ""}, expect=0)
+        self.assertEqual(link.resolve(), self.wt.resolve())
+
+    def test_normalize_worktree_uses_profile_root(self):
+        ext_td = tempfile.TemporaryDirectory()
+        self.addCleanup(ext_td.cleanup)
+        ext = pathlib.Path(ext_td.name)
+        self._write_project_profile(worktrees={"root": str(ext)})
+
+        self.run_board(
+            "agent", "start", "--batch", "wt-profile", "--repo", "demo-repo",
+            "--task", "worktree profile", "--worktree", ".worktrees/b/repo/A", expect=0,
+        )
+        doc = json.loads((self.state / "wt-profile" / "status.json").read_text())
+        self.assertEqual(doc["lanes"][0]["worktree"], str((ext / "b/repo/A").resolve()))
+
+        self._write_project_profile()
+        self.run_board(
+            "agent", "start", "--batch", "wt-default", "--repo", "demo-repo",
+            "--task", "worktree default", "--worktree", ".worktrees/b/repo/A", expect=0,
+        )
+        doc = json.loads((self.state / "wt-default" / "status.json").read_text())
+        self.assertEqual(doc["lanes"][0]["worktree"], str(self.wt / "b/repo/A"))
+
+        abs_wt = ext / "abs" / "repo" / "A"
+        abs_wt.mkdir(parents=True)
+        self.run_board(
+            "agent", "start", "--batch", "wt-absolute", "--repo", "demo-repo",
+            "--task", "worktree absolute", "--worktree", str(abs_wt), expect=0,
+        )
+        doc = json.loads((self.state / "wt-absolute" / "status.json").read_text())
+        self.assertEqual(doc["lanes"][0]["worktree"], str(abs_wt))
 
     def test_unknown_project_flag_rejected(self):
         r = self.run_board("project", "--jsn", expect=2)

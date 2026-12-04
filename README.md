@@ -218,6 +218,8 @@ For OpenCode users who want live mid-run subagent pulses with **zero prompt chan
 
 It polls only active, non-terminal lanes that have a `session` recorded, classifies tool calls into short secret-free milestones (`reading <file>`, `editing <file>`, `running tests`, `running lint gate`, `thinking`, `session error`), feeds them through `board pulse`, and syncs live `in` / `out` / `cache` / `reasoning` token counts via `board usage`.
 
+Tracking is **session-keyed**, so a relaunched subagent must be recorded on its lane with `--session` (`board ... --session <lane> <child-sid>`); a bare state update cannot pick up the new child. As a narrow self-heal, when a lane is reopened after its recorded session went idle and exactly one unrecorded child of the batch lead started after that transition, the watcher adopts that child (rekeying through the board CLI, so it stays atomic and audited). Ambiguous cases — zero or several candidates, a still-busy recorded session, or a session already named by any lane in the batch — are left untouched and never rekeyed.
+
 ### 6. Token Usage Tracking (`in / out`)
 
 `agent-board` tracks cumulative input/output (plus optional cache-read and reasoning) tokens per session, rolling them up per lane (summing across brief-writer + implementer + fix passes without double-counting), per run, and across active runs on the Workspace Monitor.

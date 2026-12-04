@@ -44,6 +44,7 @@ tr.hist-row td{padding:0;background:#0e1015;border-bottom:1px solid #242935}
 .tok-out{color:#c7d2e4}
 .tok-sep{color:#4d5462;margin:0 2px}
 .tok-chip{font-size:11px;color:#8b93a1;margin-left:4px}
+.tok-warn{color:#d9a33a;margin-right:3px}
 .items{color:#aeb6c4}
 .repo-tag{display:inline-block;font-size:10px;color:#8fb7ff;background:#1c2536;border-radius:4px;padding:0 5px;margin:0 5px 3px 0;vertical-align:1px;white-space:nowrap}
 .repo-tag.shared{color:#f5c451;background:#3a2f16;border:1px solid #594720}
@@ -221,6 +222,7 @@ function sumUsage(doc,laneId){
   const u=doc&&doc.usage;
   if(!u||typeof u!=='object') return null;
   let tin=0, tout=0, tcache=0, treas=0, count=0;
+  let peak=0, drops=0, cold=0, steps=0, hasPeak=false;
   Object.entries(u).forEach(([sid,rec])=>{
     if(!rec||typeof rec!=='object') return;
     if(laneId!==undefined&&rec.lane!==laneId) return;
@@ -228,15 +230,33 @@ function sumUsage(doc,laneId){
     tout+=Number(rec.out)||0;
     tcache+=Number(rec.cache)||0;
     treas+=Number(rec.reasoning)||0;
+    if(rec.peak_ctx!=null){peak=Math.max(peak,Number(rec.peak_ctx)||0);hasPeak=true;}
+    if(rec.cache_drops!=null) drops+=Number(rec.cache_drops)||0;
+    if(rec.cold_in!=null) cold+=Number(rec.cold_in)||0;
+    if(rec.steps!=null) steps+=Number(rec.steps)||0;
     count++;
   });
   if(!count||(tin===0&&tout===0&&tcache===0&&treas===0)) return null;
-  return {in:tin,out:tout,cache:tcache,reasoning:treas,sessions:count};
+  const cachePct=(tin+tcache)>0?100*tcache/(tin+tcache):null;
+  return {in:tin,out:tout,cache:tcache,reasoning:treas,sessions:count,
+          peak_ctx:hasPeak?peak:0,cache_drops:drops,cold_in:cold,steps:steps,
+          cachePct:cachePct};
+}
+function cachePctOf(tok){
+  if(!tok) return null;
+  if(tok.cachePct!=null) return tok.cachePct;
+  const denom=(Number(tok.in)||0)+(Number(tok.cache)||0);
+  return denom>0?100*(Number(tok.cache)||0)/denom:null;
 }
 function tokTitle(tok,extra){
   if(!tok) return '';
   const parts=[`in: ${tok.in.toLocaleString()}`, `out: ${tok.out.toLocaleString()}`];
   if(tok.cache) parts.push(`cache read: ${tok.cache.toLocaleString()}`);
+  const cp=cachePctOf(tok);
+  if(cp!=null) parts.push(`cache hit ${cp.toFixed(1)}%`);
+  if(tok.peak_ctx) parts.push(`peak ctx ${fmtTok(tok.peak_ctx)}`);
+  if(tok.cache_drops) parts.push(`cache drops ${tok.cache_drops}${tok.cold_in?` (+${fmtTok(tok.cold_in)} cold)`:''}`);
+  if(tok.steps) parts.push(`steps ${tok.steps}`);
   if(tok.reasoning) parts.push(`reasoning: ${tok.reasoning.toLocaleString()}`);
   if(tok.sessions>1) parts.push(`${tok.sessions} sessions`);
   if(extra) parts.push(extra);
@@ -244,7 +264,10 @@ function tokTitle(tok,extra){
 }
 function tokensCell(tok,extra){
   if(!tok) return '<span class="dim">—</span>';
-  return `<span class="tok" title="${esc(tokTitle(tok,extra))}"><span class="tok-in">${esc(fmtTok(tok.in))}</span><span class="tok-sep">/</span><span class="tok-out">${esc(fmtTok(tok.out))}</span></span>`;
+  const cp=cachePctOf(tok);
+  const warn=(Number(tok.cache_drops)||0)>0||(cp!=null&&cp<90);
+  const mark=warn?'<span class="tok-warn">⚠</span>':'';
+  return `<span class="tok" title="${esc(tokTitle(tok,extra))}">${mark}<span class="tok-in">${esc(fmtTok(tok.in))}</span><span class="tok-sep">/</span><span class="tok-out">${esc(fmtTok(tok.out))}</span></span>`;
 }
 function fmtChange(k,v,doc){
   if(v==='') return `<span class="hist-kv"><span class="hist-k">${esc(k)}</span><span class="dim">(cleared)</span></span>`;
@@ -569,7 +592,7 @@ function initMonitor(){
     const repoOwners=new Map(), itemOwners=new Map();
     const totals={b:0,w:0,r:0,v:0,q:0,d:0,x:0,e:0};
     const kindCounts={team:0,ship:0,agent:0};
-    const activeTok={in:0,out:0,cache:0,reasoning:0};
+    const activeTok={in:0,out:0,cache:0,reasoning:0,peak_ctx:0,cache_drops:0,cold_in:0,steps:0};
     active.forEach(b=>{
       const k=b.kind||'team';
       if(k in kindCounts) kindCounts[k]++;
@@ -578,6 +601,10 @@ function initMonitor(){
         activeTok.out+=Number(b.tokens.out)||0;
         activeTok.cache+=Number(b.tokens.cache)||0;
         activeTok.reasoning+=Number(b.tokens.reasoning)||0;
+        if(b.tokens.peak_ctx!=null) activeTok.peak_ctx=Math.max(activeTok.peak_ctx,Number(b.tokens.peak_ctx)||0);
+        activeTok.cache_drops+=Number(b.tokens.cache_drops)||0;
+        activeTok.cold_in+=Number(b.tokens.cold_in)||0;
+        activeTok.steps+=Number(b.tokens.steps)||0;
       }
       Object.keys(b.repos||{}).forEach(r=>{
         if(!repoOwners.has(r)) repoOwners.set(r,[]);
@@ -610,7 +637,9 @@ function initMonitor(){
       }
     });
     if(activeTok.in||activeTok.out){
-      kpis.push(`<div class="kpi-card" title="${esc(tokTitle(activeTok))}"><span class="dim">tokens</span><span class="kpi-num">${esc(fmtTok(activeTok.in))}</span><span class="dim">/</span><span class="kpi-num">${esc(fmtTok(activeTok.out))}</span></div>`);
+      const tokCp=cachePctOf(activeTok);
+      const tokWarn=activeTok.cache_drops>0||(tokCp!=null&&tokCp<90);
+      kpis.push(`<div class="kpi-card" title="${esc(tokTitle(activeTok))}">${tokWarn?'<span class="tok-warn">⚠</span>':''}<span class="dim">tokens</span><span class="kpi-num">${esc(fmtTok(activeTok.in))}</span><span class="dim">/</span><span class="kpi-num">${esc(fmtTok(activeTok.out))}</span></div>`);
     }
     const allCounts={all:batches.length,team:0,ship:0,agent:0};
     batches.forEach(b=>{const k=b.kind||'team'; if(k in allCounts) allCounts[k]++;});

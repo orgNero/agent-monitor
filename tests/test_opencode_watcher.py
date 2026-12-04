@@ -53,6 +53,15 @@ class OpenCodeWatcherTest(unittest.TestCase):
                 time_updated INTEGER,
                 data TEXT
             );
+            CREATE TABLE session_message (
+                id TEXT,
+                session_id TEXT,
+                type TEXT,
+                seq INTEGER,
+                time_created INTEGER,
+                time_updated INTEGER,
+                data TEXT
+            );
         """)
         conn.commit()
         conn.close()
@@ -114,6 +123,14 @@ class OpenCodeWatcherTest(unittest.TestCase):
                 })),
             ],
         )
+        conn.executemany(
+            "INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?, ?, ?)",
+            [
+                ("m_a1", "ses_a", 0, now - 3000, now - 3000, json.dumps({"tokens": {"input": 10000, "cache": {"read": 50000}}})),
+                ("m_a2", "ses_a", 1, now - 2000, now - 2000, json.dumps({"tokens": {"input": 2000, "cache": {"read": 61000}}})),
+                ("m_a3", "ses_a", 2, now - 1000, now - 1000, json.dumps({"tokens": {"input": 30000, "cache": {"read": 5000}}})),
+            ],
+        )
         conn.commit()
         conn.close()
 
@@ -136,10 +153,18 @@ class OpenCodeWatcherTest(unittest.TestCase):
         self.assertEqual(doc["usage"]["ses_a_bw"]["lane"], "A")
         self.assertEqual(doc["usage"]["ses_a"]["in"], 50000)
         self.assertEqual(doc["usage"]["ses_c"]["out"], 3500)
+        # Per-step cache metrics come from session_message; sessions without
+        # assistant rows keep no metric keys (absence != a real zero).
+        self.assertEqual(doc["usage"]["ses_a"]["peak_ctx"], 63000)
+        self.assertEqual(doc["usage"]["ses_a"]["cache_drops"], 1)
+        self.assertEqual(doc["usage"]["ses_a"]["cold_in"], 30000)
+        self.assertEqual(doc["usage"]["ses_a"]["steps"], 3)
+        self.assertNotIn("peak_ctx", doc["usage"]["ses_lead"])
         idx = json.loads((self.state / "batches.json").read_text())
         self.assertEqual(
             idx["batches"][0]["tokens"],
-            {"in": 118000, "out": 13900, "cache": 590000, "reasoning": 7200},
+            {"in": 118000, "out": 13900, "cache": 590000, "reasoning": 7200,
+             "peak_ctx": 63000, "cache_drops": 1, "cold_in": 30000, "steps": 3},
         )
 
         # Update lane A to an edit tool call and re-poll -> basename only, no full path

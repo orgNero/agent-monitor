@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import pathlib
@@ -11,6 +12,14 @@ import unittest
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
 WATCHER_BIN = REPO_DIR / "adapters" / "opencode_watcher.py"
+
+
+def _load_watcher_module():
+    spec = importlib.util.spec_from_file_location(
+        "opencode_watcher_under_test", WATCHER_BIN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class OpenCodeWatcherTest(unittest.TestCase):
@@ -86,6 +95,195 @@ class OpenCodeWatcherTest(unittest.TestCase):
             capture_output=True, text=True, check=True,
         )
         return r
+
+    def _batch_doc(self, batch="20261203-1300"):
+        return json.loads((self.state / batch / "status.json").read_text())
+
+    def _lanes(self, batch="20261203-1300"):
+        return {lane["id"]: lane for lane in self._batch_doc(batch)["lanes"]}
+
+    def _last_transition_ms(self, lane):
+        return max(ev["at"] for ev in lane.get("history") or [] if ev.get("from"))
+
+    def _insert_session(self, sid, parent_id, *, time_busy, time_idle, time_updated,
+                        outcome=None, tokens=(0, 0, 0, 0), agent="implementer"):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (sid, parent_id, agent, time_busy, time_idle, outcome, time_updated, *tokens),
+        )
+        conn.commit()
+        conn.close()
+
+    def _update_session(self, sid, **fields):
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(f"UPDATE session_v2 SET {assignments} WHERE id = ?",
+                     (*fields.values(), sid))
+        conn.commit()
+        conn.close()
+
+    def _insert_part(self, sid, part_type, data, time_updated):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (f"m-{sid}", sid, 0, part_type, f"c-{sid}",
+             time_updated, time_updated, json.dumps(data)),
+        )
+        conn.commit()
+        conn.close()
+
+    def _relaunched_lane_setup(self):
+        """Lane A on ses_old, one poll, then a sessionless terminal->run reopen."""
+        batch = "20261203-1300"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=BUG-005", sid="ses_lead",
+        )
+        self._run_board("A=w", "--session", "A", "ses_old", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session("ses_old", "ses_lead", time_busy=now - 5000,
+                             time_idle=now, time_updated=now, outcome="succeeded",
+                             tokens=(500, 50, 0, 2000))
+        self._run_watcher_once()
+        self._run_board("A=d:abc123", sid="ses_lead")
+        self._run_board("A=r", "--note", "A", "fix pass", sid="ses_lead")
+        return batch, self._last_transition_ms(self._lanes(batch)["A"])
+
+    def test_watcher_follows_relaunched_session_after_sessionless_reopen(self):
+        batch, transition_ms = self._relaunched_lane_setup()
+        self._insert_session(
+            "ses_new", "ses_lead",
+            time_busy=transition_ms + 1000, time_idle=transition_ms - 5000,
+            time_updated=transition_ms + 1000, tokens=(1234, 321, 77, 555),
+        )
+        self._insert_part("ses_new", "tool", {
+            "tool": "shell",
+            "state": {"status": "running", "input": {"command": "pytest -q"}},
+        }, transition_ms + 1000)
+
+        self._run_watcher_once()
+
+        doc = self._batch_doc(batch)
+        lane = self._lanes(batch)["A"]
+        self.assertEqual(lane["session"], "ses_new")
+        self.assertEqual(lane["activity"], "running tests")
+        session_changes = [ev["changes"]["session"] for ev in lane["history"]
+                           if isinstance(ev.get("changes"), dict) and ev["changes"].get("session")]
+        self.assertIn("ses_new", session_changes)
+        self.assertIn("ses_new", doc["usage"])
+        self.assertEqual(doc["usage"]["ses_new"]["lane"], "A")
+        self.assertEqual(doc["usage"]["ses_new"]["in"], 1234)
+        self.assertEqual(doc["usage"]["ses_new"]["out"], 321)
+        self.assertEqual(doc["usage"]["ses_new"]["cache"], 555)
+        self.assertEqual(doc["usage"]["ses_new"]["reasoning"], 77)
+
+    def test_watcher_skips_ambiguous_unrecorded_relaunch(self):
+        batch, transition_ms = self._relaunched_lane_setup()
+        for sid in ("ses_new1", "ses_new2"):
+            self._insert_session(
+                sid, "ses_lead",
+                time_busy=transition_ms + 1000, time_idle=transition_ms + 1000,
+                time_updated=transition_ms + 1000, tokens=(10, 1, 0, 0),
+            )
+
+        self._run_watcher_once()
+
+        doc = self._batch_doc(batch)
+        lane = self._lanes(batch)["A"]
+        self.assertEqual(lane["session"], "ses_old")
+        self.assertNotIn("activity", lane)
+        self.assertNotIn("ses_new1", doc.get("usage", {}))
+        self.assertNotIn("ses_new2", doc.get("usage", {}))
+
+    def test_self_heal_query_error_does_not_propagate_from_poll_once(self):
+        """A transient sqlite error in the self-heal lookup is swallowed.
+
+        The snapshot query is already guarded; the follow-up query for the
+        relaunched session must be too, or one transient sqlite3.Error kills the
+        daemon loop and stops every pulse.
+        """
+        self._relaunched_lane_setup()
+        watcher = _load_watcher_module()
+        original_query = watcher.query_sessions
+        original_find = watcher.find_relaunched_session
+        calls = []
+
+        def fake_query(_db_path, session_ids, part_sids=None):
+            calls.append((list(session_ids), part_sids))
+            if len(calls) == 1:
+                return {"ses_old": ({
+                    "time_busy": 0,
+                    "time_idle": 1,
+                    "time_updated": 0,
+                    "tokens_input": 0,
+                    "tokens_output": 0,
+                    "tokens_cache_read": 0,
+                    "tokens_reasoning": 0,
+                }, None)}
+            raise sqlite3.Error("transient self-heal lookup failure")
+
+        watcher.query_sessions = fake_query
+        watcher.find_relaunched_session = lambda *a, **k: "ses_alt"
+        try:
+            sent = watcher.poll_once(
+                self.board, self.state, self.db_path, {}, {})
+        finally:
+            watcher.query_sessions = original_query
+            watcher.find_relaunched_session = original_find
+
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][0], ["ses_alt"])
+
+    def test_watcher_keeps_recorded_session_that_is_still_busy(self):
+        batch, transition_ms = self._relaunched_lane_setup()
+        resumed_at = transition_ms + 1000
+        self._update_session("ses_old", time_busy=resumed_at, time_idle=transition_ms - 5000,
+                             time_updated=resumed_at)
+        self._insert_part("ses_old", "tool", {
+            "tool": "shell",
+            "state": {"status": "running", "input": {"command": "pytest -q"}},
+        }, resumed_at)
+        self._insert_session(
+            "ses_stray", "ses_lead",
+            time_busy=resumed_at, time_idle=resumed_at,
+            time_updated=resumed_at, tokens=(10, 1, 0, 0),
+        )
+
+        self._run_watcher_once()
+
+        doc = self._batch_doc(batch)
+        lane = self._lanes(batch)["A"]
+        self.assertEqual(lane["session"], "ses_old")
+        self.assertEqual(lane["activity"], "running tests")
+        self.assertNotIn("ses_stray", doc.get("usage", {}))
+
+    def test_watcher_does_not_adopt_without_reopen_transition(self):
+        batch = "20261203-1300"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=BUG-005", sid="ses_lead",
+        )
+        self._run_board("A=w", "--session", "A", "ses_old", sid="ses_lead")
+        transition_ms = self._last_transition_ms(self._lanes(batch)["A"])
+        updated_at = transition_ms + 5000
+        self._insert_session("ses_old", "ses_lead", time_busy=updated_at - 3000,
+                             time_idle=updated_at, time_updated=updated_at,
+                             outcome="succeeded", tokens=(500, 50, 0, 2000))
+        self._insert_session(
+            "ses_new", "ses_lead",
+            time_busy=updated_at + 1000, time_idle=updated_at + 1000,
+            time_updated=updated_at + 1000, tokens=(10, 1, 0, 0),
+        )
+
+        self._run_watcher_once()
+
+        doc = self._batch_doc(batch)
+        lane = self._lanes(batch)["A"]
+        self.assertEqual(lane["session"], "ses_old")
+        self.assertEqual(lane["activity"], "finished turn (awaiting lead)")
+        self.assertNotIn("ses_new", doc.get("usage", {}))
 
     def test_watcher_translates_tools_and_outcomes_into_pulses(self):
         self._run_board(

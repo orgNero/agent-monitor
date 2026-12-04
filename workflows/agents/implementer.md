@@ -31,13 +31,16 @@ checkout you touch: all edits, `git`, and tests use it via the shell `workdir`
 parameter or `git -C <worktree>`. Never run a mutating git command in the main
 checkout. Confirm you are on the named branch there.
 
-A fresh worktree has no untracked runtime files: `wf worktree add` already
-symlinked `link_env` entries (by default `.venv`/`.env`) from the repo root, so do
-not recreate them. Then prove the tests exercise worktree code before trusting a
-result: print the module `__file__` (or equivalent import path) and confirm it
-resolves inside the worktree. If it resolves to the base checkout, set
-`PYTHONPATH` and re-check; if it still does, stop and report instead of reporting
-a green gate.
+A fresh worktree lacks git-ignored runtime files because `wf worktree add`
+already linked the profile's `link_env` entries from the repo root, so do not
+recreate them. Before trusting a gate result, prove it exercises the worktree's
+code, not another checkout, using the repo's documented runner (a
+collect-only/verbose run, the runner's module-path flag, or `which <tool>`), and
+confirm the resolved path is inside the worktree. If it points at the base
+checkout, fix the invocation the way `<repo>/AGENTS.md` documents (workdir/env),
+re-check once, and if it still points there stop and report BLOCKED instead of
+reporting a green gate. Never assume a language: runner, env, and import check
+are whatever the repo declares.
 
 ## Procedure
 
@@ -73,11 +76,12 @@ a green gate.
    `python3 ~/.config/opencode/wf gate <repo> --at <worktree> --targeted` for
    `TEST SCOPE: targeted`, or `wf gate <repo> --at <worktree>` for the full
    suite. `--at` makes the gate run in the worktree instead of the profile's
-   base checkout. It prints the
+   base checkout. `wf gate` runs the profile's `repos.<repo>.lint_gate` and
+   `test_gate` / `test_gate_targeted`; when the profile declares no gate for the
+   repo, take the command from `<repo>/AGENTS.md`, run it through, and record the
+   deviation. It prints the
    exact lint/test commands, exit codes, raw output tails, and the test count —
-   always surface command, exit, and count; never report a bare pass. If the
-   repo's `AGENTS.md` names a different lint gate and the profile has no
-   `repos.<repo>.lint_gate`, pass the command through and record the deviation.
+   always surface command, exit, and count; never report a bare pass.
    A failing gate or regression must be fixed, not skipped, and never bypassed
    with `--no-verify`.
 5. Perform the brief's `Issue Note Update` close-out at the path named in the

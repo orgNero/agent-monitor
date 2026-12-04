@@ -2,54 +2,215 @@
 """Locate bug/drift/idea notes, briefs, next IDs, open intake, and partition coverage.
 
 Scans one-note-per-issue YAML frontmatter under either:
-  <vault_root>/<repo>/{bugs,ideas}/*.md   (layout: nested, e.g. example)
-  <vault_root>/{bugs,ideas}/*.md          (layout: flat, e.g. agent-board)
+  <vault_root>/<repo>/{bugs,ideas}/*.md   (layout: nested)
+  <vault_root>/{bugs,ideas}/*.md          (layout: flat)
 
-Falls back to frozen legacy registers (05 — Bugs & post-mortems.md, Bugs — Resolved*,
-Backlog.md, legacy_extract - backlog.md, repo-utils/archive/Legacy harness — Bug registry.md,
-repo-utils/archive/) when looking up historical pre-cutover IDs.
-Pure Python 3 stdlib; works on both WSL and native Windows.
+Discovery, ID minting, brief/archive lookup, and legacy-archive provenance are all
+driven by an explicit profile (``--project-json`` or ``--vault-root``); there is no
+built-in vault default. Pure Python 3 stdlib; works on both WSL and native Windows.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_VAULT_ROOTS = (
-    Path("/path/to/issues"),
-    Path(r"C:\path\to\issues"),
-)
+DEFAULT_LAYOUT = "nested"
+DEFAULT_STATE_FIELD = "state"
+DEFAULT_OPEN_STATES = ("open", "in-progress")
 
-REPO_DIRS = (
-    "repo-models",
-    "repo-parser",
-    "repo-readonly",
-    "repo-utils",
-    "repo-engine",
-    "repo-pipeline",
-)
-
-# Project-profile settings, overridden by CLI flags resolved from project.json.
-LAYOUT = "nested"
-STATE_FIELD = "state"
-OPEN_STATES = ("open", "in-progress")
+# Prefixes share the issue-ID grammar (e.g. ``BUG``, ``EX-IDEA``, ``TD``).
+ID_PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$")
+ID_RE = re.compile(r"^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)-(\d+)$")
 
 
-def resolve_vault_root(explicit: str | None) -> Path:
+@dataclass(frozen=True)
+class Profile:
+    vault_root: Path
+    layout: str = DEFAULT_LAYOUT
+    state_field: str = DEFAULT_STATE_FIELD
+    open_states: tuple[str, ...] = DEFAULT_OPEN_STATES
+    briefs_dir: Path | None = None
+    archive_dir: Path | None = None
+    id_prefixes: tuple[tuple[str, int], ...] = ()
+    legacy_archives: tuple[str, ...] = ()
+    repos: tuple[str, ...] = ()
+
+    @property
+    def briefs(self) -> Path:
+        return self.briefs_dir or self.vault_root / "prompts"
+
+    @property
+    def archive(self) -> Path:
+        return self.archive_dir or self.briefs / "_archive"
+
+
+def _abs(value: str | Path, base: Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    return path.resolve()
+
+
+def _profile_get(raw: dict | None, dotted: str) -> object:
+    node = raw
+    for key in dotted.split("."):
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def load_project_json(path: str) -> tuple[dict, Path]:
+    """Read a project profile; only ``issues.root`` is required here."""
+    p = Path(path).expanduser()
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SystemExit(f"Cannot read project profile at {p}: {exc}")
+    except ValueError as exc:
+        raise SystemExit(f"Invalid project profile at {p}: {exc}")
+    if not isinstance(raw, dict):
+        raise SystemExit(f"Invalid project profile at {p}: top level must be an object")
+    root = _profile_get(raw, "issues.root")
+    if not isinstance(root, str) or not root.strip():
+        raise SystemExit(f"Invalid project profile at {p}: issues.root must be a non-empty string")
+    # Workspace = profile parent's parent (mirrors wf.load_profile).
+    return raw, p.resolve().parent.parent
+
+
+def resolve_vault_root(
+    explicit: str | None, project: dict | None = None, workspace: Path | None = None
+) -> Path:
+    """Resolve the vault root: explicit flag, then profile ``issues.root``; fail closed."""
+    base = workspace or Path.cwd()
     if explicit:
-        p = Path(explicit)
-        if p.name == "legacy-archive" and p.parent.is_dir():
-            p = p.parent
-        if p.is_dir():
-            return p
-        raise SystemExit(f"Vault root not found: {p}")
-    for candidate in DEFAULT_VAULT_ROOTS:
-        if candidate.is_dir():
-            return candidate
-    raise SystemExit("Could not locate a vault root; pass --vault-root explicitly.")
+        p = _abs(explicit, base)
+    elif project is not None:
+        p = _abs(_profile_get(project, "issues.root"), base)
+    else:
+        raise SystemExit("pass --project-json or --vault-root (no built-in vault default)")
+    if p.is_dir():
+        return p
+    raise SystemExit(f"Vault root not found: {p}")
+
+
+def _parse_prefix_list(spec: str, source: str) -> tuple[tuple[str, int], ...]:
+    out: list[tuple[str, int]] = []
+    for raw in spec.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        prefix, sep, floor_raw = item.partition(":")
+        prefix = prefix.strip().upper()
+        if not ID_PREFIX_RE.fullmatch(prefix):
+            raise SystemExit(f"Invalid ID prefix {prefix!r} in {source}")
+        floor = 0
+        if sep:
+            floor_raw = floor_raw.strip()
+            if not floor_raw.isdigit():
+                raise SystemExit(f"Invalid ID prefix floor {floor_raw!r} in {source}")
+            floor = int(floor_raw)
+        out.append((prefix, floor))
+    return tuple(out)
+
+
+def _project_prefixes(raw: object, source: str) -> tuple[tuple[str, int], ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise SystemExit(f"Invalid {source}: issues.id_prefixes must be a list")
+    out: list[tuple[str, int]] = []
+    for entry in raw:
+        if isinstance(entry, str):
+            out.extend(_parse_prefix_list(entry, source))
+        elif isinstance(entry, dict) and isinstance(entry.get("prefix"), str):
+            floor = entry.get("floor", 0)
+            if isinstance(floor, bool) or not isinstance(floor, int) or floor < 0:
+                raise SystemExit(
+                    f"Invalid {source}: issues.id_prefixes floor must be a non-negative integer"
+                )
+            prefix = entry["prefix"].strip().upper()
+            if not ID_PREFIX_RE.fullmatch(prefix):
+                raise SystemExit(
+                    f"Invalid {source}: issues.id_prefixes prefix {entry['prefix']!r}"
+                )
+            out.append((prefix, floor))
+        else:
+            raise SystemExit(
+                f"Invalid {source}: issues.id_prefixes entries must be strings or objects"
+            )
+    return tuple(out)
+
+
+def _project_legacy_archives(raw: object, source: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(s, str) and s.strip() for s in raw):
+        raise SystemExit(f"Invalid {source}: issues.legacy_archives must be a list of paths")
+    return tuple(s.strip() for s in raw)
+
+
+def build_profile(args, project: dict | None, workspace: Path | None) -> Profile:
+    """Merge CLI flags over project JSON over generic defaults."""
+    base = workspace or Path.cwd()
+    vault_root = resolve_vault_root(args.vault_root, project, workspace)
+
+    layout = args.layout or _profile_get(project, "issues.layout") or DEFAULT_LAYOUT
+    if layout not in ("nested", "flat"):
+        raise SystemExit(f"Invalid issues.layout {layout!r}; expected nested or flat")
+
+    state_field = (
+        args.state_field or _profile_get(project, "issues.state_field") or DEFAULT_STATE_FIELD
+    )
+
+    if args.open_states is not None:
+        open_states = tuple(
+            s.strip().lower() for s in args.open_states.split(",") if s.strip()
+        )
+    else:
+        raw_states = _profile_get(project, "issues.open_states")
+        if raw_states is None:
+            open_states = DEFAULT_OPEN_STATES
+        elif isinstance(raw_states, str):
+            open_states = tuple(s.strip().lower() for s in raw_states.split(",") if s.strip())
+        elif isinstance(raw_states, list) and all(isinstance(s, str) for s in raw_states):
+            open_states = tuple(s.lower() for s in raw_states if s.strip())
+        else:
+            raise SystemExit("Invalid project profile: issues.open_states must be a string or list")
+
+    briefs_raw = args.briefs_dir or _profile_get(project, "briefs.dir")
+    briefs_dir = _abs(briefs_raw, base) if briefs_raw else None
+    archive_raw = args.archive_dir or _profile_get(project, "briefs.archive_dir")
+    archive_dir = _abs(archive_raw, base) if archive_raw else None
+
+    if args.id_prefixes is not None:
+        id_prefixes = _parse_prefix_list(args.id_prefixes, "--id-prefixes")
+    else:
+        id_prefixes = _project_prefixes(
+            _profile_get(project, "issues.id_prefixes"), "project profile"
+        )
+
+    legacy_archives = _project_legacy_archives(
+        _profile_get(project, "issues.legacy_archives"), "project profile"
+    )
+    repos = tuple(s.strip() for s in (args.repos or "").split(",") if s.strip())
+
+    return Profile(
+        vault_root=vault_root,
+        layout=layout,
+        state_field=state_field,
+        open_states=open_states,
+        briefs_dir=briefs_dir,
+        archive_dir=archive_dir,
+        id_prefixes=id_prefixes,
+        legacy_archives=legacy_archives,
+        repos=repos,
+    )
 
 
 def parse_frontmatter(path: Path) -> dict[str, str]:
@@ -74,18 +235,29 @@ def parse_frontmatter(path: Path) -> dict[str, str]:
 
 
 def iter_issue_notes(
-    vault_root: Path, repo_filter: str | None = None, layout: str | None = None
+    profile: Profile, repo_filter: str | None = None
 ) -> list[tuple[Path, dict[str, str]]]:
+    vault_root = profile.vault_root
     filt = repo_filter.lower() if repo_filter else None
-    layout = layout or LAYOUT
     results: list[tuple[Path, dict[str, str]]] = []
     # 1. Issue/idea notes: nested <repo>/{bugs,ideas}/*.md or flat {bugs,ideas}/*.md
-    if layout == "flat":
+    roots: list[tuple[str, Path]] = []
+    if profile.layout == "flat":
         if filt and filt not in vault_root.name.lower():
             return results
-        roots: list[tuple[str, Path]] = [("", vault_root)]
-    else:
-        roots = [(repo, vault_root / repo) for repo in REPO_DIRS]
+        roots = [("", vault_root)]
+    elif profile.repos:
+        for repo in profile.repos:
+            base = vault_root / repo
+            if not base.is_dir():
+                raise SystemExit(f"Repo directory not found: {base}")
+            roots.append((repo, base))
+    elif vault_root.is_dir():
+        for child in sorted(vault_root.iterdir()):
+            if not child.is_dir() or child.name.startswith((".", "_")):
+                continue
+            if (child / "bugs").is_dir() or (child / "ideas").is_dir():
+                roots.append((child.name, child))
     for _repo, base in roots:
         if filt and _repo and filt not in _repo.lower():
             continue
@@ -116,54 +288,55 @@ def iter_issue_notes(
     return results
 
 
-def compute_next_ids(vault_root: Path) -> tuple[str, str]:
-    max_bug = 152  # floor from frozen 05 — Bugs & post-mortems.md (BUG-001..BUG-152)
-    max_idea = 19  # floor from frozen backlogs (EX-IDEA-001..EX-IDEA-019)
-    for _, fm in iter_issue_notes(vault_root):
-        iid = fm.get("id", "").upper()
-        m_bug = re.fullmatch(r"BUG-(\d+)", iid)
-        if m_bug:
-            max_bug = max(max_bug, int(m_bug.group(1)))
-        m_idea = re.fullmatch(r"EX-IDEA-(\d+)", iid)
-        if m_idea:
-            max_idea = max(max_idea, int(m_idea.group(1)))
-    return f"BUG-{max_bug + 1:03d}", f"EX-IDEA-{max_idea + 1:03d}"
+def compute_next_ids(profile: Profile) -> list[tuple[str, str]]:
+    observed: dict[str, int] = {}
+    for _, fm in iter_issue_notes(profile):
+        m = ID_RE.fullmatch(fm.get("id", "").upper())
+        if not m:
+            continue
+        prefix, num = m.group(1), int(m.group(2))
+        observed[prefix] = max(observed.get(prefix, 0), num)
+    if profile.id_prefixes:
+        prefixes = list(profile.id_prefixes)
+    else:
+        prefixes = [(prefix, 0) for prefix in sorted(observed)]
+    out: list[tuple[str, str]] = []
+    for prefix, floor in prefixes:
+        n = max(observed.get(prefix, 0), floor) + 1
+        out.append((prefix, f"{prefix}-{n:03d}"))
+    return out
 
 
-def find_briefs(vault_root: Path, item_id: str) -> tuple[list[Path], list[Path]]:
-    prompts_dir = vault_root / "prompts"
-    active = sorted(prompts_dir.glob(f"{item_id}*.md")) if prompts_dir.is_dir() else []
-    archive_dir = prompts_dir / "_archive"
+def find_briefs(profile: Profile, item_id: str) -> tuple[list[Path], list[Path]]:
+    briefs_dir = profile.briefs
+    active = sorted(briefs_dir.glob(f"{item_id}*.md")) if briefs_dir.is_dir() else []
+    archive_dir = profile.archive
     archived = sorted(archive_dir.glob(f"{item_id}*.md")) if archive_dir.is_dir() else []
     return active, archived
 
 
-def _brief_tag(vault_root: Path, item_id: str) -> str:
-    active, _ = find_briefs(vault_root, item_id)
+def _brief_tag(profile: Profile, item_id: str) -> str:
+    active, _ = find_briefs(profile, item_id)
     return f" [brief: {', '.join(p.name for p in active)}]" if active else ""
 
 
-def scan_legacy_archives(vault_root: Path, item_id: str) -> list[tuple[Path, list[tuple[int, str]]]]:
-    rag_arch = vault_root / "legacy-archive" / "_archive"
-    candidates: list[Path] = [
-        rag_arch / "05 — Bugs & post-mortems (Frozen Table BUG-061 to BUG-152).md",
-        *sorted(rag_arch.glob("Bugs — Resolved*.md")),
-        rag_arch / "Bugs — Legacy 4a.2 (BUG-001 to BUG-050).md",
-        vault_root / "repo-pipeline" / "archive" / "legacy-integration" / "Bugs & post-mortems.md",
-        vault_root / "legacy-archive" / "Backlog.md",
-        vault_root / "repo-pipeline" / "legacy_extract" / "legacy_extract - backlog.md",
-        vault_root / "_archive" / "Deepseek to Google Model Migration" / "01 — Backlog - Model Migration.md",
-        vault_root / "repo-utils" / "archive" / "Legacy harness — Bug registry.md",
-        vault_root / "repo-utils" / "archive" / "bugs.md",
-        vault_root / "repo-utils" / "archive" / "bug_registry.md",
-        vault_root / "repo-utils" / "archive" / "todo.md",
-        vault_root / "repo-utils" / "archive" / "todo_registry.md",
-    ]
+def scan_legacy_archives(
+    profile: Profile, item_id: str
+) -> list[tuple[Path, list[tuple[int, str]]]]:
+    if not profile.legacy_archives:
+        return []
+    vault_root = profile.vault_root
+    candidates: set[Path] = set()
+    for entry in profile.legacy_archives:
+        if "*" in entry or "?" in entry:
+            candidates.update(p for p in vault_root.glob(entry) if p.is_file())
+        else:
+            target = vault_root / entry
+            if target.is_file():
+                candidates.add(target)
     pat = re.compile(rf"\b{re.escape(item_id)}\b", re.I)
     out: list[tuple[Path, list[tuple[int, str]]]] = []
-    for path in candidates:
-        if not path.is_file():
-            continue
+    for path in sorted(candidates):
         hits: list[tuple[int, str]] = []
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh, start=1):
@@ -193,20 +366,20 @@ def format_note_summary(path: Path, fm: dict[str, str], vault_root: Path) -> str
     return "\n".join(lines)
 
 
-def cmd_lookup(vault_root: Path, item_id: str, repo_filter: str | None) -> int:
+def cmd_lookup(profile: Profile, item_id: str, repo_filter: str | None) -> int:
     item_id = item_id.strip().upper()
-    prompts_dir = vault_root / "prompts"
-    active_briefs, archived_briefs = find_briefs(vault_root, item_id)
+    vault_root = profile.vault_root
+    active_briefs, archived_briefs = find_briefs(profile, item_id)
 
-    print(f"example vault:   {vault_root}")
-    print(f"Prompts dir:     {prompts_dir}")
+    print(f"Vault root:      {vault_root}")
+    print(f"Briefs dir:      {profile.briefs}")
     print(f"Active briefs:   {[p.name for p in active_briefs] or 'none'}")
     if archived_briefs:
         print(f"Archived briefs: {[p.name for p in archived_briefs]}")
 
     matches = [
         (p, fm)
-        for p, fm in iter_issue_notes(vault_root, repo_filter=repo_filter)
+        for p, fm in iter_issue_notes(profile, repo_filter=repo_filter)
         if fm.get("id", "").upper() == item_id or fm.get("legacy_id", "").upper() == item_id
     ]
     if matches:
@@ -215,7 +388,7 @@ def cmd_lookup(vault_root: Path, item_id: str, repo_filter: str | None) -> int:
         return 0
 
     print(f"\nNo live issue note found for {item_id} under <repo>/{{bugs,ideas}}/.")
-    legacy = scan_legacy_archives(vault_root, item_id)
+    legacy = scan_legacy_archives(profile, item_id)
     if legacy:
         print("Legacy archive hit(s) (read-only historical provenance):")
         for path, hits in legacy:
@@ -223,15 +396,25 @@ def cmd_lookup(vault_root: Path, item_id: str, repo_filter: str | None) -> int:
             for ln, text in hits:
                 print(f"    L{ln}: {text}")
     else:
-        next_bug, next_idea = compute_next_ids(vault_root)
-        print(f"No archive hits either. Next available IDs: {next_bug} / {next_idea}")
+        if not profile.legacy_archives:
+            print("No legacy archive scan configured (issues.legacy_archives).")
+        next_ids = compute_next_ids(profile)
+        if next_ids:
+            print(
+                "No archive hits either. Next available IDs: "
+                + " / ".join(value for _, value in next_ids)
+            )
+        else:
+            print("No archive hits either.")
     return 0
 
 
-def cmd_list_open(vault_root: Path, repo_filter: str | None) -> int:
-    notes = iter_issue_notes(vault_root, repo_filter=repo_filter)
+def cmd_list_open(profile: Profile, repo_filter: str | None) -> int:
+    notes = iter_issue_notes(profile, repo_filter=repo_filter)
     open_notes = [
-        (p, fm) for p, fm in notes if fm.get(STATE_FIELD, "").lower() in OPEN_STATES
+        (p, fm)
+        for p, fm in notes
+        if fm.get(profile.state_field, "").lower() in profile.open_states
     ]
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     open_notes.sort(key=lambda item: (sev_order.get(item[1].get("severity", "").lower(), 9), item[1].get("id", "")))
@@ -239,7 +422,7 @@ def cmd_list_open(vault_root: Path, repo_filter: str | None) -> int:
     for path, fm in open_notes:
         iid = fm.get("id", "?")
         legacy = f" ({fm['legacy_id']})" if fm.get("legacy_id") else ""
-        btag = _brief_tag(vault_root, iid)
+        btag = _brief_tag(profile, iid)
         print(
             f"  {iid:11s}{legacy:14s} | {fm.get('kind', '?'):5s} | "
             f"{fm.get('severity', '?'):8s} | {fm.get('repo') or fm.get('project', '?'):26s} | "
@@ -249,28 +432,31 @@ def cmd_list_open(vault_root: Path, repo_filter: str | None) -> int:
     return 0
 
 
-def cmd_search(vault_root: Path, query: str, repo_filter: str | None, include_archives: bool) -> int:
+def cmd_search(profile: Profile, query: str, repo_filter: str | None, include_archives: bool) -> int:
     q = re.compile(re.escape(query), re.I)
     print(f"Searching live issue notes for {query!r}:")
     hits = 0
-    for path, fm in iter_issue_notes(vault_root, repo_filter=repo_filter):
+    for path, fm in iter_issue_notes(profile, repo_filter=repo_filter):
         text = path.read_text(encoding="utf-8", errors="replace")
         if q.search(text):
             hits += 1
             print(
                 f"  {fm.get('id', '?'):11s} | {fm.get('state', '?'):10s} | "
-                f"{fm.get('repo', '?'):26s} | {path.relative_to(vault_root)}"
+                f"{fm.get('repo', '?'):26s} | {path.relative_to(profile.vault_root)}"
             )
     if hits == 0:
         print("  (no live note hits)")
     if include_archives:
-        legacy = scan_legacy_archives(vault_root, query)
-        if legacy:
-            print("\nFrozen legacy archive hits:")
-            for path, lhits in legacy:
-                print(f"  [Archive] {path.relative_to(vault_root)}")
-                for ln, text in lhits[:4]:
-                    print(f"    L{ln}: {text}")
+        if not profile.legacy_archives:
+            print("No legacy archive scan configured (issues.legacy_archives).")
+        else:
+            legacy = scan_legacy_archives(profile, query)
+            if legacy:
+                print("\nFrozen legacy archive hits:")
+                for path, lhits in legacy:
+                    print(f"  [Archive] {path.relative_to(profile.vault_root)}")
+                    for ln, text in lhits[:4]:
+                        print(f"    L{ln}: {text}")
     return 0
 
 
@@ -418,19 +604,26 @@ def check_partition(requested_spec: str, lanes_spec: str, deferred_spec: str = "
     return 0 if ok else 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Locate issue/idea notes, briefs, next IDs, open intake, or verify Phase 0 partition coverage."
     )
     parser.add_argument("item_id", nargs="?", help="Identifier to locate, e.g. BUG-152, EX-IDEA-019, or TD-007")
     parser.add_argument("--vault-root", "--register-root", dest="vault_root", help="Override path to the project's vault root")
-    parser.add_argument("--layout", choices=("nested", "flat"), default="nested",
+    parser.add_argument("--project-json", help="Project profile to read issues.*/briefs.* from (requires issues.root)")
+    parser.add_argument("--layout", choices=("nested", "flat"), default=None,
                         help="nested=<root>/<repo>/{bugs,ideas}; flat=<root>/{bugs,ideas}")
-    parser.add_argument("--state-field", default="state", help="Frontmatter key for lifecycle state")
-    parser.add_argument("--open-states", default="open,in-progress", help="Comma-separated states counted as open")
+    parser.add_argument("--state-field", default=None, help="Frontmatter key for lifecycle state")
+    parser.add_argument("--open-states", default=None, help="Comma-separated states counted as open")
+    parser.add_argument("--briefs-dir", help="Override the directory holding active briefs")
+    parser.add_argument("--archive-dir", help="Override the directory holding archived briefs")
+    parser.add_argument("--id-prefixes", metavar="SPEC",
+                        help="Comma-separated PREFIX[:FLOOR] items, e.g. 'BUG:152,EX-IDEA:19'")
+    parser.add_argument("--repos", metavar="NAMES",
+                        help="Comma-separated nested repo folder names (default: discover all)")
     parser.add_argument("--repo", help="Optional repo substring filter")
     parser.add_argument("--open", "--list-open", dest="list_open", action="store_true", help="List all open / in-progress issues")
-    parser.add_argument("--next-id", action="store_true", help="Print next unused BUG-NNN and EX-IDEA-NNN IDs")
+    parser.add_argument("--next-id", action="store_true", help="Print next unused IDs for configured or observed prefixes")
     parser.add_argument("--search", metavar="TEXT", help="Case-insensitive symptom/code search across live notes")
     parser.add_argument("--include-archives", action="store_true", help="With --search, also search frozen archives")
     parser.add_argument("--check-partition", action="store_true", help="Verify requested IDs == assigned lanes U deferred")
@@ -439,32 +632,40 @@ def main() -> int:
     parser.add_argument("--deferred", default="", help="Optional deferred IDs/ranges for --check-partition")
     parser.add_argument("--source", choices=("all", "vault", "local"), default="all", help="Legacy compat flag (ignored; all live issues are in vault)")
     parser.add_argument("--local-docs", help="Legacy compat flag (ignored)")
-    args = parser.parse_args()
-
-    global LAYOUT, STATE_FIELD, OPEN_STATES
-    LAYOUT = args.layout
-    STATE_FIELD = args.state_field
-    OPEN_STATES = tuple(s.strip().lower() for s in args.open_states.split(",") if s.strip())
+    args = parser.parse_args(argv)
 
     if args.check_partition:
         if not args.requested or args.lanes is None:
             parser.error("--check-partition requires --requested and --lanes")
         return check_partition(args.requested, args.lanes, args.deferred)
 
-    vault_root = resolve_vault_root(args.vault_root)
+    project: dict | None = None
+    workspace: Path | None = None
+    if args.project_json:
+        project, workspace = load_project_json(args.project_json)
+    if not args.vault_root and project is None:
+        parser.error("pass --project-json or --vault-root (no built-in vault default)")
+
+    profile = build_profile(args, project, workspace)
 
     if args.next_id:
-        next_bug, next_idea = compute_next_ids(vault_root)
-        print(f"Next bug/drift ID: {next_bug}")
-        print(f"Next idea ID:      {next_idea}")
+        next_ids = compute_next_ids(profile)
+        if not next_ids:
+            print(
+                "No ID prefixes configured or observed; pass --id-prefixes PREFIX[:FLOOR],...",
+                file=sys.stderr,
+            )
+            return 2
+        for prefix, value in next_ids:
+            print(f"Next {prefix} ID: {value}")
         if not (args.item_id or args.list_open or args.search):
             return 0
     if args.list_open:
-        return cmd_list_open(vault_root, args.repo)
+        return cmd_list_open(profile, args.repo)
     if args.search:
-        return cmd_search(vault_root, args.search, args.repo, args.include_archives)
+        return cmd_search(profile, args.search, args.repo, args.include_archives)
     if args.item_id:
-        return cmd_lookup(vault_root, args.item_id, args.repo)
+        return cmd_lookup(profile, args.item_id, args.repo)
 
     parser.print_help()
     return 1

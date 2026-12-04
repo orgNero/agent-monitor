@@ -66,14 +66,19 @@ finding: an unverifiable suspicion is at most a `WARN`, and a verified
      existing assertions; new behavior actually exercised.
    - Doc accuracy: when CLI flags, defaults, signatures, or output paths
      changed, matching docstrings/README/runbook entries were updated.
-4. **Security & PII hygiene:** Zero PII (national-id, names, emails, phones, addresses,
-   real record/contract excerpts), zero secrets/credentials, and zero personal
-   absolute paths (`/home/<user>/`, `/mnt/c/Users/<user>/`) in tracked diffs or
-   commit messages.
-5. **Git & tracking hygiene:** Clean working tree, expected merge/commit range,
-   no push, and no in-repo bug/todo registries or prompt briefs added inside a
-   target git repo (issue tracking and briefs belong to the project profile's
-   `issues.root`/`briefs.dir`, still never inside the repo).
+4. **Security & personal-data hygiene:** zero real personal data (national IDs,
+   names, emails, phones, addresses, customer or contract excerpts), zero
+   secrets/credentials, and zero machine-local absolute paths in tracked diffs or
+   commit messages. Tracked paths stay project-relative: flag any absolute path
+   that embeds a checkout root, a home directory, an OS mount prefix, or the
+   profile's `issues.root` / `briefs.dir` / `worktrees.root`.
+5. **Git & tracking hygiene:** clean working tree, expected merge/commit range,
+   no push, and issue/brief records where the profile declares them. With
+   `issues.adapter: in-repo` (or `in-repo-register`) the target repo's own
+   register — the file its `AGENTS.md` names — is expected and must be updated in
+   place; for every other adapter no bug/todo registry and no prompt brief is
+   added inside a target git repo, because issue notes and briefs belong under
+   the profile's `issues.root` / `briefs.dir`, still never inside the repo.
 
 ## Severity & verdict rules
 

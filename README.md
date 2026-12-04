@@ -84,18 +84,21 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 
 ### Project profile (`project.json`)
 
-`<workspace>/.team-status/project.json` is the machine contract for one workspace. When present, `board project` reports the validated profile and `serve`/`monitor` resolve only `briefs.dir` from it for the served `briefs/` link; the rest is consumed by the `/ship` and `/team` prompt stack instead of hardcoded per-project paths:
+`<workspace>/.team-status/project.json` is the machine contract for one workspace. When present, `board project` reports the validated profile and `serve`/`monitor` resolve `briefs.dir` (for the `briefs/` link) and `worktrees.root` (for the `worktrees/` link) from it; the rest is consumed by the `/ship` and `/team` prompt stack instead of hardcoded per-project paths:
 
 ```json
 {
   "schema_version": 1,
   "project": "<name>",
+  "workspace_root": "<workspace>",
   "issues": {
     "adapter": "obsidian-frontmatter",
     "root": "<vault>/<project>",
     "layout": "flat",
     "state_field": "state",
-    "open_states": ["open", "in-progress"]
+    "open_states": ["open", "in-progress"],
+    "index": null,
+    "id_regex": null
   },
   "briefs": {"dir": "<vault>/<project>/prompts", "archive_dir": "<vault>/<project>/prompts/_archive"},
   "closeout": {"adapter": "register-sync"},
@@ -117,11 +120,12 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 }
 ```
 
-- `board project` prints the resolved profile as aligned human lines; `board project --json` prints it as JSON. A missing or invalid profile exits `2` and lists every missing required key. `archive_dir` defaults to `<briefs.dir>/_archive` and `repos` defaults to `{}`.
+- `board project` prints the resolved profile as aligned human lines; `board project --json` prints it as JSON. The JSON exposes `workspace_root`, `board.root`, `worktrees.root`, and `issues.state_field`/`open_states`/`index`/`id_regex`. Path keys expand `~` and resolve relative paths against the resolved `workspace_root`. A missing or invalid profile exits `2` and lists every missing required key. `archive_dir` defaults to `<briefs.dir>/_archive` and `repos` defaults to `{}`.
+- `workspace_root` defaults to `<workspace>`, `board.root` to `<workspace>/.team-status`, and `worktrees.root` to `<workspace>/.worktrees`. `issues.state_field` defaults to `state`, `open_states` accepts a comma string or list of strings and defaults to `["open", "in-progress"]`, and `issues.index`/`issues.id_regex` default to `null` (`index` expands `~` but is not resolved; `id_regex` is not compiled by `board`).
 - `repos` values are normally objects: `path` (relative to the workspace), `base` (`<branch>@<sha>`), and the optional gate keys `lint_gate`, `test_gate`, `test_gate_targeted`, `count_regex`, `min_tests`, `allow_unknown_count`, and `link_env` (default `[".venv", ".env"]`). The legacy string form `"<repo>": "main@<sha>"` is still valid for `wf preflight` base tracking; `wf gate` needs the object form.
-- `worktrees.root` is the only source of worktree paths (`~` expanded, relative resolved against the workspace). `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`; `issues.state_field`/`issues.open_states` default to `state`/`["open", "in-progress"]`.
+- For `wf`, `worktrees.root` is the source of worktree paths (`~` expanded, relative resolved against the workspace). **When `workspace_root` differs from the discovered workspace** (the directory containing `.team-status/`), set `worktrees.root` to an absolute path: `board` resolves a relative value against `workspace_root`, while `wf` resolves it against the discovered workspace, so the two would point at different roots. `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`.
 - `issues.layout` has exactly two values: `nested` = `<root>/<repo>/{bugs,ideas}` and `flat` = `<root>/{bugs,ideas}`. Any other value (including the retired `bugs-ideas`) is rejected, and the error names `flat, nested`.
-- Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten.
+- Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten. Worktrees link precedence: `AGENT_BOARD_WORKTREES`/`BOARD_WORKTREES` > `project.json` `worktrees.root` > `<workspace>/.worktrees`.
 - **SCOPE MISMATCH — stop and ask** if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault. There is no fallback: a missing or invalid profile is a hard stop (exit `2`).
 
 ### 2. Wire multi-lane team orchestrators (e.g. `/team`)
@@ -217,6 +221,8 @@ For OpenCode users who want live mid-run subagent pulses with **zero prompt chan
 ```
 
 It polls only active, non-terminal lanes that have a `session` recorded, classifies tool calls into short secret-free milestones (`reading <file>`, `editing <file>`, `running tests`, `running lint gate`, `thinking`, `session error`), feeds them through `board pulse`, and syncs live `in` / `out` / `cache` / `reasoning` token counts via `board usage`.
+
+Tracking is **session-keyed**, so a relaunched subagent must be recorded on its lane with `--session` (`board ... --session <lane> <child-sid>`); a bare state update cannot pick up the new child. As a narrow self-heal, when a lane is reopened after its recorded session went idle and exactly one unrecorded child of the batch lead started after that transition, the watcher adopts that child (rekeying through the board CLI, so it stays atomic and audited). Ambiguous cases — zero or several candidates, a still-busy recorded session, or a session already named by any lane in the batch — are left untouched and never rekeyed.
 
 ### 6. Token Usage Tracking (`in / out`)
 

@@ -1,23 +1,23 @@
 # Issue Close-Out & Phase 4 Audit Runbook
 
-Canonical instructions for closing issues in Obsidian (`Issue Note Update`) and auditing returning commits (**Mode B / Phase 4**).
+Canonical instructions for closing issues (`Issue Note Update`) and auditing returning commits (**Mode B / Phase 4**). Resolve paths from `.team-status/project.json` (`issues.*`, `briefs.*`, `closeout.adapter`) or from the project's `AGENTS.md` when unprofiled.
 
 > [!NOTE] Scope Boundary
-> Active issues live as one note per issue under `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` and are indexed automatically by `<issues_root>/Issues.base` (and `<issues_root>/<repo>/Issues.base`).
-> - **Legacy archives are frozen:** do **not** add rows to `legacy-archive/05 — Bugs & post-mortems.md`, `Bugs — Resolved*.md`, `Backlog.md`, `legacy_extract - backlog.md`, or `repo-utils/archive/Legacy harness — Bug registry.md`.
-> - **In-repo docs** (such as `repo-pipeline/docs/in-process/BUGS_AND_POST_MORTEMS.md`) are synced manually by the human operator in a separate pre-push pass — never edit them here. (Exception: user-facing code/CLI docs in the touched repo follow that repo's `AGENTS.md`.)
+> Active issues live as one note per issue under `<issues_root>` (`nested` or `flat`; see [external-repo-notes.md](./external-repo-notes.md)) and are indexed from their frontmatter.
+> - **Frozen legacy registers/archives:** never add rows to the archives named by the project's `AGENTS.md` or `<issues_root>/.agents/rules/`.
+> - **In-repo registers:** synced by the operator outside the brief — never edit them here (exception: user-facing docs handled per the touched repo's `AGENTS.md`).
 
 ---
 
 ## 1. Locate the Issue Note
 
-Always run:
+Always run the profile-resolved command:
 
 ```bash
-python3 scripts/register_locate.py <ID>
+python3 scripts/register_locate.py <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" [--state-field <field> --open-states <states>]
 ```
 
-This prints the exact `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` path(s) (including multi-repo slices), current frontmatter metadata, and active/archived brief paths under `<issues_root>/prompts/`. Follow `<issues_root>/.agents/rules/vault-sync.md` (dedup check, `updated: YYYY-MM-DD HH:mm`, zero `[[...]]` inside issue notes, never touch `journal/`).
+This prints the exact note path(s) (including multi-repo slices), current frontmatter, and active/archived brief paths under `<briefs_dir>`. For an `issues.adapter` other than `obsidian-frontmatter`, use that adapter's documented lookup. Follow the project's issue rules (`<issues_root>/.agents/rules/` when present): dedup check, bump `updated: YYYY-MM-DD HH:mm`, and keep zero `[[...]]` only when project policy is export-ready.
 
 ---
 
@@ -26,40 +26,38 @@ This prints the exact `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` pa
 Use this when a commit arrives without an issue close-out, or when the operator asks to re-audit a close-out the coding agent already wrote.
 
 1. Run `git show <commit_hash> -p` in the repository.
-2. Verify **domain-generality**: no agreement/contract/company-specific hardcoding.
-3. Verify **test integrity**: no relaxed existing assertions; offline-only.
-4. Verify **docstrings & scope**: existing docstrings preserved; commit touches only files listed in `Target Files to Modify` (any extra file must be justified in `Report Back`, otherwise flag as a scope violation). Issue-note edits in Obsidian outside the repo are expected.
-5. Verify **CI checks**: confirm the target repo's offline CI checks (per `/path/to/workspace/AGENTS.md` and `.github/workflows/`) pass on the committed state.
+2. Verify the **project invariants** cited in the brief and the repo's `AGENTS.md` — no project-specific hardcoding or contract violations.
+3. Verify **test integrity**: no relaxed existing assertions; tests stay offline when the project requires it.
+4. Verify **docstrings & scope**: existing docstrings preserved; commit touches only files listed in `Target Files to Modify` (any extra file must be justified in `Report Back`, otherwise flag as a scope violation). Issue-note edits outside the repo are expected.
+5. Verify the **repo lint gate** documented in `<repo_path>/AGENTS.md` passes on the committed state.
 6. Verify clean git status (`git status -s`) and confirm **no push occurred**.
 
 ---
 
 ## 3. Canonical Issue Close-Out Steps
 
+Close-out is driven by `issues.adapter` and `closeout.adapter` from the profile. For `closeout.adapter: register-sync`, the operator syncs in-repo registers after your frontmatter update; do not edit those registers yourself. For other adapters, follow their documented steps.
+
 If the coding agent already ran `Issue Note Update`, verify each item below and fix only what is wrong or missing.
 
-1. **YAML Frontmatter** in `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` (keep the file in place — never move it to another folder):
+1. **YAML Frontmatter** in the issue note (keep the file in place — never move or delete it):
    - Set `state: resolved` (or `wontfix` / `superseded` if applicable).
    - Set `branch: <branch>` and `fix_commit: <short_hash>`.
    - Bump `updated: YYYY-MM-DD HH:mm`.
 2. **Body — Resolution & Verification section:**
-   - Update the header `Severity / State` line to match (`Resolved (<repo> @ <branch> · commit \`<hash>\`, YYYY-MM-DD)`).
-   - Replace any planned hypothesis with the **shipped mechanism** (symbols/files changed) + **exact pytest & CI counts** from `Report Back` + offline replay output (never invent counts).
+   - Update the header `Severity / State` line to match (`Resolved (<repo> @ <branch> · commit \`<short_hash>\`, YYYY-MM-DD)`).
+   - Replace any planned hypothesis with the **shipped mechanism** (symbols/files changed) + **exact test & lint counts** from `Report Back` + offline replay output (never invent counts).
    - Log brief health metrics for code-only fixes: brief length (lines), extra files opened beyond the must-read list, and edit→test cycles.
-   - Keep **strictly zero `[[...]]` Obsidian wikilinks** inside the note (export-ready rule).
-3. **Optional companion notes (only when applicable):**
-   - `legacy-archive/04 — Empirical evidence.md` — update **only** if the fix changes a recorded live measurement; otherwise leave unchanged and state why.
-   - `legacy-archive/Post-mortems & Run Chronology.md` — append a row **only** when the fix corresponds to a new extraction/benchmark run.
-4. **Brief archiving:**
-   - Once resolved and verified, move `<issues_root>/prompts/<ID>*.md` to `<issues_root>/prompts/_archive/`.
+   - Keep zero `[[...]]` Obsidian wikilinks only when project policy is export-ready.
+3. **Brief archiving:** once resolved and verified, move `<briefs_dir>/<ID>*.md` to `<archive_dir>/`; never delete briefs.
 
 ---
 
 ## 4. Audit Completion Checklist
 
-- [ ] Commit audited against brief invariants; any scope mismatch flagged.
+- [ ] Commit audited against the brief's invariants and the repo's `AGENTS.md`; any scope mismatch flagged.
 - [ ] Issue note frontmatter updated in place: `state: resolved`, `branch:`, `fix_commit:`, `updated:`.
-- [ ] Shipped mechanism, commit hash, and exact pytest/CI/replay results recorded in body (zero `[[...]]` wikilinks).
-- [ ] `04 — Empirical evidence.md` updated or explicitly declared unaffected.
-- [ ] Brief moved to `<issues_root>/prompts/_archive/` (if fully closed across all repo slices).
+- [ ] Shipped mechanism, commit hash, and exact test/lint/replay results recorded in body.
+- [ ] No frozen archive or in-repo register edited by hand.
+- [ ] Brief moved to `<archive_dir>/` (if fully closed across all repo slices).
 - [ ] Final reply lists every note changed and what was written.

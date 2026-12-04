@@ -81,3 +81,7 @@ class CheckPartitionTest(unittest.TestCase):
                 rc, cap = self.run_partition("EX-IDEA-025, BUG-9", missing_lanes)
                 self.assertEqual(rc, 1)
                 self.assertIn("MISSING: BUG-9", cap.out)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -173,3 +173,7 @@ updated: 2026-12-03 11:00
             self.assertEqual(main([str(p)]), 0)
             self.assertIn("BRIEF_CHECK PASS", out.getvalue())
             self.assertEqual(main([str(self.tmp_path / "missing.md")]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

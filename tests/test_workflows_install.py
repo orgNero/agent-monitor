@@ -1,5 +1,8 @@
 """Tests for workflows/install.py (stdlib only)."""
 
+import contextlib
+import io
+import os
 import pathlib
 import subprocess
 import sys
@@ -144,6 +147,74 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(foreign.resolve(), outside.resolve())
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "KEEP")
         self.assertEqual(backup_marker.read_text(encoding="utf-8"), "BACKUP")
+
+    def test_parent_dir_symlink_into_workflows_is_refused(self):
+        sys.path.insert(0, str(REPO / "workflows"))
+        import install
+
+        fake_root = self.target / "fake-repo"
+        fake_workflows = fake_root / "workflows"
+        fake_commands = fake_workflows / "commands"
+        fake_commands.mkdir(parents=True)
+        (fake_workflows / "agents").mkdir()
+        src = fake_commands / "team.md"
+        src.write_text("FAKE TEAM", encoding="utf-8")
+
+        target = self.target / "config"
+        target.mkdir()
+        (target / "commands").symlink_to(fake_commands, target_is_directory=True)
+
+        old_workflows = install.WORKFLOWS
+        old_repo_root = install.REPO_ROOT
+        install.WORKFLOWS = fake_workflows
+        install.REPO_ROOT = fake_root
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = install.install(target, False)
+            self.assertEqual(rc, 1)
+            self.assertIn("FAIL commands/team.md", err.getvalue())
+            self.assertIn("target resolves inside workflows/", err.getvalue())
+            self.assertEqual(list(target.glob(".agent-board-backup-*")), [])
+            self.assertTrue(src.is_file())
+            self.assertFalse(src.is_symlink())
+            self.assertEqual(src.read_text(encoding="utf-8"), "FAKE TEAM")
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = install.check(target)
+            self.assertEqual(rc, 1)
+            self.assertIn("REPO-INTERNAL commands/team.md", out.getvalue())
+            self.assertNotIn("UNMANAGED commands/team.md", out.getvalue())
+        finally:
+            install.WORKFLOWS = old_workflows
+            install.REPO_ROOT = old_repo_root
+
+    def test_symlink_loop_at_managed_destination_is_handled(self):
+        dest = self.target / "agents" / "lead.md"
+        dest.parent.mkdir(parents=True)
+        os.symlink("lead.md", dest)
+
+        proc = self.run_installer("--check")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("WRONG-TARGET agents/lead.md", proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr)
+
+        proc = self.run_installer("--uninstall")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("SKIP agents/lead.md", proc.stdout)
+        self.assertTrue(dest.is_symlink())
+        self.assertEqual(os.readlink(dest), "lead.md")
+
+        proc = self.run_installer()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertEqual(dest.resolve(), (WORKFLOWS / "agents" / "lead.md").resolve())
+        backups = self.backup_dirs()
+        self.assertEqual(len(backups), 1)
+        backed_up = backups[0] / "agents" / "lead.md"
+        self.assertTrue(backed_up.is_symlink())
+        self.assertEqual(os.readlink(backed_up), "lead.md")
 
     def test_unknown_harness_exits_2(self):
         proc = self.run_installer("--harness", "claude")

@@ -54,32 +54,49 @@ def _next_backup_dir(target: Path) -> Path:
     return candidate
 
 
+def _resolve(path: Path) -> Path | None:
+    """Resolve ``path``, returning ``None`` for dangling paths and symlink loops."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _inside_workflows(path: Path) -> bool:
+    """True when the already-resolved ``path`` lives under ``WORKFLOWS``."""
+    try:
+        path.relative_to(WORKFLOWS)
+    except ValueError:
+        return False
+    return True
+
+
 def _is_managed_link(dest: Path) -> bool:
     """True only for a symlink whose resolved target lives under ``workflows/``."""
     if not dest.is_symlink():
         return False
-    try:
-        resolved = dest.resolve()
-    except OSError:
-        return False
-    try:
-        resolved.relative_to(WORKFLOWS)
-    except ValueError:
-        return False
-    return True
+    resolved = _resolve(dest)
+    return resolved is not None and _inside_workflows(resolved)
 
 
 def install(target: Path, dry_run: bool) -> int:
     backup_dir: Path | None = None
     for src, rel in managed_entries():
         dest = target / rel
+        src_resolved = _resolve(src)
         if dest.is_symlink():
-            try:
-                if dest.resolve() == src.resolve():
-                    print(f"OK {rel}")
-                    continue
-            except OSError:
-                pass
+            resolved = _resolve(dest)
+            if resolved is not None and resolved == src_resolved:
+                print(f"OK {rel}")
+                continue
+        else:
+            resolved = _resolve(dest)
+            if resolved is not None and _inside_workflows(resolved):
+                print(
+                    f"FAIL {rel}: target resolves inside workflows/ ({resolved})",
+                    file=sys.stderr,
+                )
+                return 1
         exists = dest.is_symlink() or dest.exists()
         if exists and dry_run:
             print(f"BACKUP {rel} -> {target / BACKUP_PREFIX}<timestamp>/{rel}")
@@ -112,19 +129,21 @@ def check(target: Path) -> int:
     issues = 0
     for src, rel in managed_entries():
         dest = target / rel
+        src_resolved = _resolve(src)
         if dest.is_symlink():
-            try:
-                resolved = dest.resolve()
-            except OSError:
-                resolved = None
-            if resolved is not None and resolved == src.resolve():
+            resolved = _resolve(dest)
+            if resolved is not None and resolved == src_resolved:
                 print(f"OK {rel}")
                 ok += 1
             else:
                 print(f"WRONG-TARGET {rel} -> {resolved}")
                 issues += 1
         elif dest.exists():
-            print(f"UNMANAGED {rel}")
+            resolved = _resolve(dest)
+            if resolved is not None and _inside_workflows(resolved):
+                print(f"REPO-INTERNAL {rel} -> {resolved}")
+            else:
+                print(f"UNMANAGED {rel}")
             issues += 1
         else:
             print(f"MISSING {rel}")

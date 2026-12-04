@@ -10,6 +10,14 @@ PROMPTS = (
     "workflows/commands/ship.md",
     "workflows/agents/shipper.md",
     "workflows/agents/lead.md",
+    "workflows/agents/register-sync.md",
+)
+# register-sync.md joins PREFLIGHT_PROMPTS once BUG-011 replaces its absolute script invocation.
+PREFLIGHT_PROMPTS = (
+    "workflows/commands/team.md",
+    "workflows/commands/ship.md",
+    "workflows/agents/shipper.md",
+    "workflows/agents/lead.md",
 )
 FORBIDDEN = (
     "example",
@@ -32,6 +40,9 @@ class PromptProfileLiteralsTest(unittest.TestCase):
                         lowered,
                         f"{rel} contains profile literal {literal!r}",
                     )
+        for rel in PREFLIGHT_PROMPTS:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
                 match = ABSOLUTE_HOME.search(text)
                 self.assertIsNone(
                     match,

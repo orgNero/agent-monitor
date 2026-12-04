@@ -1,5 +1,5 @@
 ---
-description: Applies the batched Obsidian issue-note close-out and brief archiving for a team run
+description: Applies the batched issue-note close-out for the profile's close-out adapter and brief archiving for a team run
 mode: subagent
 permissions:
   - action: question
@@ -32,6 +32,38 @@ Resolve these from the active project profile (`<workspace>/.team-status/project
 `OPEN_STATES`, `BRIEFS_DIR`, `BRIEFS_ARCHIVE`, `CLOSEOUT_ADAPTER`. If no profile
 exists, stop and report — do not assume a project.
 
+## Close-out dispatch
+
+`$CLOSEOUT_ADAPTER` selects exactly one close-out path. Never fall back to
+Obsidian rules because a value is unfamiliar or because the project looks like a
+vault.
+
+- **`obsidian-frontmatter`** (alias **`register-sync`**, the historical default
+  in `README.md` and in profiles that name this agent): Rules 1-2 below apply as
+  written — the vault lookup plus in-place YAML frontmatter/body edits. If the
+  profile also states `issues.adapter` and it is not `obsidian-frontmatter`,
+  stop and report the mismatch instead of editing.
+- **`in-repo`**: the issue record is a file inside the target repo, not under
+  `$ISSUES_ROOT`. Read the issue-tracking section of `<repo>/AGENTS.md`; it
+  names the local register (a single `bugs.md`/`TODO.md`, or a
+  `docs/issues/`-style directory) and its row format. Edit only the entries for
+  this batch's IDs, keep the file's existing status/date vocabulary, never
+  renumber, never create a second register, never delete rows. Commit the
+  register change on the repo's `review` branch (one commit per repo covering
+  all IDs closed there; local only, never push). If `AGENTS.md` declares the
+  register operator-synced or names no register, make no edit and report
+  `close-out: operator-synced` — never invent a register.
+- **`none`**: edit no issue record anywhere; report `close-out: none (profile)`
+  and continue with Rule 3.
+- **Any other value** is an adapter named by the profile: follow the procedure
+  documented by the project's issue rules (`$ISSUES_ROOT/.agents/rules/`, the
+  repo's `AGENTS.md`), keeping this file's invariants (in place, no renames, no
+  deletions, no invented trackers). If no procedure is documented, stop and
+  report `CLOSEOUT: unsupported adapter <value>`.
+
+Rules 3-5 apply to every adapter. Rule 4's no-source-edit rule has one
+exception: the register file in the `in-repo` branch.
+
 ## Rules
 
 1. **Locate and update each item's Obsidian issue/idea note in place:**
@@ -44,14 +76,14 @@ exists, stop and report — do not assume a project.
    - **Never move issue/idea notes between folders** — files stay in
      `<repo>/bugs/` or `<repo>/ideas/` permanently so `Issues.base` updates live
      from YAML frontmatter.
-   - **Never edit frozen legacy archives** (the project's archive/`_archive`
-     folders and any frozen register monoliths — e.g. example's
-     `legacy-archive/05 — Bugs & post-mortems.md`, `Bugs — Resolved*.md`,
-     `Backlog.md`, `legacy_extract - backlog.md`, or
-     `repo-utils/archive/`).
-   - **Never touch `journal/`.**
+   - **Never edit frozen legacy registers or adapter-managed archives** — the
+     registers/files named by the project's `AGENTS.md` or
+     `<ISSUES_ROOT>/.agents/rules/`, plus any issues `archive/`/`_archive/`
+     folder. This bans issue-record edits only; moving completed briefs under
+     `<BRIEFS_ARCHIVE>` is Rule 3.
    - **Export-ready rule:** keep strictly **zero `[[...]]` Obsidian wikilinks**
-     inside `<repo>/{bugs,ideas}/*.md`.
+     in any issue note or register row. An export-ready project requires zero in
+     `<repo>/{bugs,ideas}/*.md`.
 2. **Frontmatter & body update (merged & review-passed items):**
    - Set `state: resolved`, `branch: <branch>`, `fix_commit: <short_hash>`, and
      bump `updated: YYYY-MM-DD HH:mm`.
@@ -70,20 +102,25 @@ exists, stop and report — do not assume a project.
      slices landed. Archive the shared brief only when the item is resolved.
    - Never duplicate an entry and never delete a resolved issue note.
 3. **Archive completed prompt briefs (never delete):**
-   - For every **merged & review-passed** lane that has a brief file under
-     `<BRIEFS_DIR>/<filename>.md`, move it to `<BRIEFS_ARCHIVE>/`:
+   - For every **merged & review-passed** lane that has a brief file, the
+     source is `$BRIEFS_DIR/<filename>.md`, where `<filename>.md` is the
+     basename of that lane's current `--brief` pointer (registration stores the
+     absolute `<BRIEFS_DIR>/<item>-*.md` path). Skip a lane whose brief already
+     sits under `$BRIEFS_ARCHIVE`. Move the brief to `<BRIEFS_ARCHIVE>/`:
      ```bash
      mkdir -p "$BRIEFS_ARCHIVE"
      mv "$BRIEFS_DIR/<filename>.md" "$BRIEFS_ARCHIVE/<filename>.md"
      ```
    - Update the board lane's brief pointer so board links still work (always
      scoping with `--batch <batch>`):
-     `$BOARD --batch <batch> --brief <lane> prompts/_archive/<filename>.md`
+     `$BOARD --batch <batch> --brief <lane> "$BRIEFS_ARCHIVE/<filename>.md"`
    - **Leave failed, blocked, partial, or unmerged lanes' briefs in
      `<BRIEFS_DIR>`** so they remain visible in the active inbox.
    - **Never delete briefs** (`rm` is forbidden).
 4. **Do not touch any source repository.** All code and user-facing docs were
-   already committed on the review branch during Phases 2–3.
-5. **Report back:** list every issue/idea note updated, every brief moved to
-   `prompts/_archive/` (and any left active in `prompts/` with reason), plus a
-   one-line summary per item.
+   already committed on the review branch during Phases 2–3. The only exception
+   is the `in-repo` adapter's register file and its local-only commit on that
+   repo's `review` branch (never push).
+5. **Report back:** list every issue/idea note (or in-repo register entry)
+   updated, every brief moved to `<BRIEFS_ARCHIVE>` (and any left active in
+   `<BRIEFS_DIR>` with reason), plus a one-line summary per item.

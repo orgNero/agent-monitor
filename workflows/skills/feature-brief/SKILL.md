@@ -30,10 +30,11 @@ the workspace: `<issues_root>`, `<briefs_dir>`, and `<archive_dir>` come from it
 `<issues_root>/{bugs,ideas}/<ID> — <topic>.md`. Confirm it with
 `<workspace>/.team-status/board project --json` (exit `2` means missing or
 invalid). For a profiled workspace, run `register_locate.py <ID>` with
-`--vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"` (plus the profile's
-`--state-field`/`--open-states` when non-default): the script is profile-driven,
-and the boundary is that its built-in defaults are a legacy single-workspace
-fallback, so always pass the explicit flags.
+`--project-json <workspace>/.team-status/project.json` (or pass
+`--vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"` explicitly); add
+`--briefs-dir`/`--archive-dir`/`--id-prefixes`/`--repos` only when overriding
+the profile. The script fails closed: it has no built-in vault default, so
+always pass one of those explicit sources.
 
 When no profile exists, derive `<issues_root>` and `issues.layout` from the
 workspace's `AGENTS.md` (issue-tracking section) and pass the same explicit
@@ -62,7 +63,7 @@ Before drafting a line of the brief, investigate artifacts, code, git state, and
 
 1. **Locate or Create the One-Note-Per-Issue Record:**
    - Point the lookup at the profile first: run `<workspace>/.team-status/board project --json`. When `<workspace>/.team-status/project.json` exists, locate `<ID> — <topic>.md` using the layout above (`nested`: `<issues_root>/<repo>/{bugs,ideas}/`; `flat`: `<issues_root>/{bugs,ideas}/`) and check `briefs.dir`/`archive_dir` for existing briefs, or run `python3 scripts/register_locate.py <ID> --vault-root <issues_root> --layout <layout>` (from this skill's directory) as an equivalent lookup. For an unprofiled workspace, derive `<issues_root>`/`<layout>` from `AGENTS.md`, then run the same script with explicit `--vault-root`/`--layout` to locate `<ID> — <topic>.md` and any existing briefs in `<briefs_dir>/`. Use `--list-open [--repo <name>]` for compact intake and `--check-partition` in `/team` Phase 0.
-   - Before minting a new ID, search by symptom and get the next ID: under a profile, scan `<issues_root>` using the layout above and take the highest existing `BUG-NNN`/`EX-IDEA-NNN` plus one; for an unprofiled workspace, run `python3 scripts/register_locate.py --search <keyword> --include-archives` and `--next-id` with explicit `--vault-root`/`--layout`.
+   - Before minting a new ID, search by symptom and get the next ID: under a profile, scan `<issues_root>` using the layout above and take the highest existing `<PREFIX>-NNN` plus one; for an unprofiled workspace, run `python3 scripts/register_locate.py --search <keyword>` (add `--include-archives` only when legacy archives are declared) and `--next-id` with explicit `--vault-root`/`--layout`, adding `--id-prefixes` when no profile declares prefixes.
    - **Bug / Drift mode (`BUG-XXX`):** Any prior `Actionable Fix Plan` in the note is a hypothesis, never an input. Where forensic evidence contradicts it, state that under `Symptom & Context` and note that the raw artifact wins. If no note exists yet (and not inside a `/team` `brief-writer` where vault writes are deferred), create `<issues_root>/<repo>/bugs/<ID> — <topic>.md` (`nested`) or `<issues_root>/bugs/<ID> — <topic>.md` (`flat`) with standardized YAML frontmatter per [references/external-repo-notes.md](./references/external-repo-notes.md) and `<issues_root>/.agents/rules/issue-tracking.md` when present, else `<repo_path>/AGENTS.md`.
    - **Feature / Idea mode (`EX-IDEA-XXX`):** Verify or create `<issues_root>/<repo>/ideas/<ID> — <topic>.md` (`nested`) or `<issues_root>/ideas/<ID> — <topic>.md` (`flat`) (`kind: idea`, `state: open`).
    - **Frozen legacy archives:** Do **not** add rows to the project's frozen legacy registers/archives (named by its `AGENTS.md` or `<issues_root>/.agents/rules/`). The configured issue index updates from frontmatter, and in-repo registers are synced by the operator outside the brief.
@@ -108,7 +109,7 @@ Choose the lightest template that fits:
 
 ### Authoring Rules (for you, not pasted into the brief)
 - **Compactness budget (soft target, never micro-trim):** Target **≤ 12 KB** for full briefs (**+ 4 KB** per extra `## Slice N` repo slice; **≤ 2 KB** for mini-briefs). Cite `file:symbol():L1-L2` pointers and crisp behavioral deltas instead of pasting multi-line code blocks, raw logs, or full fixture excerpts. Run `python3 scripts/brief_check.py <brief-path>` once after writing; fix any `ERROR`s in a single edit pass and re-check once. Never re-read your own brief or loop on `wc -c` to shave a few hundred bytes — a size `WARN` is acceptable to report under `RISKS`.
-- **No repeated boilerplate:** Reference the **target repo's** `AGENTS.md` for repo lint gates and the profile's close-out steps — `feature-brief/references/register-closeout-and-audit.md`, plus `register_locate.py <ID>` with the profile's `--vault-root`/`--layout` (the script's built-in defaults are a legacy fallback, so pass them explicitly) — instead of copying full lookup scripts or generic invariant essays into every brief.
+- **No repeated boilerplate:** Reference the **target repo's** `AGENTS.md` for repo lint gates and the profile's close-out steps — `feature-brief/references/register-closeout-and-audit.md`, plus `register_locate.py <ID>` with the profile's `--vault-root`/`--layout` (the script has no built-in vault default, so pass them explicitly) — instead of copying full lookup scripts or generic invariant essays into every brief.
 - **Omit deferred close-out:** When close-out is deferred (e.g., `/team` batches), omit the `Issue Note Update` section and write `Close-out: deferred`.
 - **Coordinates on every file:** Name `<path>` + `symbol()` + line range (`lines X–Y`).
 - **Must-read cap (`≤ 6` files):** Never drop a shared helper or single-source module just to hit 6; explicitly justify if >6 are required.

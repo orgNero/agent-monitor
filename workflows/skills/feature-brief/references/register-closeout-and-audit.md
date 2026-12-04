@@ -14,6 +14,7 @@ Canonical instructions for closing issues (`Issue Note Update`) and auditing ret
 Always run the profile-resolved command:
 
 ```bash
+python3 scripts/register_locate.py <ID> --project-json <workspace>/.team-status/project.json
 python3 scripts/register_locate.py <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" [--state-field <field> --open-states <states>]
 ```
 

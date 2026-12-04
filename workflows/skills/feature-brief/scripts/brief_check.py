@@ -6,7 +6,7 @@ pass instead of looping on `wc -c` / `grep` / re-reads (each loop step re-reads
 the whole research context; see batch 20261203-1042, ~50% of brief tokens).
 
 Usage:
-    brief_check.py <brief.md> [--kind auto|mini|full]
+    brief_check.py <brief.md> [--kind auto|mini|full] [--wikilinks error|warn|off]
 
 Exit codes: 0 = no ERROR (WARNs allowed, report them under RISKS), 1 = ERROR(s), 2 = usage.
 
@@ -34,7 +34,13 @@ CODE_FENCE_MAX_LINES = 12
 SLICE_RE = re.compile(r"^##\s+Slice\s+\d+\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME)\b|YYYY-MM-DD")
-PATH_RE = re.compile(r"`([\w./-]+\.(?:py|ya?ml|json|md|toml|sql|ts|tsx|js|sh|cfg|ini|txt))(?:[:`])")
+PATH_RE = re.compile(
+    r"`([\w./-]+\.(?:"
+    r"py|ya?ml|json|md|toml|sql|tsx|ts|js|sh|cfg|ini|txt|"
+    r"java|scala|swift|proto|kts|lua|ps1|php|exs|cpp|cxx|hpp|"
+    r"rb|cs|fs|go|kt|pl|rs|tf|ex|cc|h|c"
+    r"))(?:[:`])"
+)
 LINE_REF_RE = re.compile(r"(:L\d+|\bL\d+\b|\blines?\s+\d+|:\d+(?:-\d+)?\b)")
 TARGET_RE = re.compile(r"target files|^files$", re.IGNORECASE)
 READONLY_RE = re.compile(r"read-only reference", re.IGNORECASE)
@@ -147,7 +153,7 @@ def check_scope(name: str, group: list[Section], rep: Report, whole: list[Sectio
         )
 
 
-def check(path: Path, kind: str = "auto") -> tuple[Report, str]:
+def check(path: Path, kind: str = "auto", wikilinks: str = "error") -> tuple[Report, str]:
     raw = path.read_bytes()
     text = raw.decode("utf-8", errors="replace")
     lines = text.splitlines()
@@ -179,8 +185,12 @@ def check(path: Path, kind: str = "auto") -> tuple[Report, str]:
             continue
         prose = re.sub(r"`[^`]*`", "", line)
         if not in_fence:
-            if "[[" in prose:
-                rep.err("wikilink", f"L{i}: `[[...]]` wikilink (briefs stay export-ready)")
+            if "[[" in prose and wikilinks != "off":
+                message = f"L{i}: `[[...]]` wikilink (briefs stay export-ready)"
+                if wikilinks == "warn":
+                    rep.warn("wikilink", message)
+                else:
+                    rep.err("wikilink", message)
             m = PLACEHOLDER_RE.search(prose)
             if m and not line.lstrip().startswith(("created:", "updated:")):
                 rep.err("placeholder", f"L{i}: unresolved `{m.group(0)}`")
@@ -200,11 +210,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("brief", type=Path)
     ap.add_argument("--kind", choices=("auto", "mini", "full"), default="auto")
+    ap.add_argument("--wikilinks", choices=("error", "warn", "off"), default="error")
     a = ap.parse_args(argv)
     if not a.brief.is_file():
         print(f"BRIEF_CHECK FAIL: not a file: {a.brief}", file=sys.stderr)
         return 2
-    rep, summary = check(a.brief, a.kind)
+    rep, summary = check(a.brief, a.kind, a.wikilinks)
     print(summary)
     for line in rep.errors + rep.warns:
         print(f"  {line}")

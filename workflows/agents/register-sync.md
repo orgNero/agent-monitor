@@ -27,15 +27,21 @@ decision log and the standing notes come from
 anything. Always pass `--batch <batch>` on every `$BOARD` call — never rely on
 `current` or call `board use`.
 
-Resolve these from the active project profile (`<workspace>/.team-status/project.json`):
-`BOARD_ROOT`, `BOARD`, `ISSUES_ROOT`, `ISSUES_LAYOUT`, `STATE_FIELD`,
-`OPEN_STATES`, `BRIEFS_DIR`, `BRIEFS_ARCHIVE`, `CLOSEOUT_ADAPTER`. If no profile
-exists, stop and report — do not assume a project.
+Bind these from the active project profile by running
+`python3 ~/.config/opencode/wf preflight` once (the same `wf` path convention as
+`lead.md`) and parsing its stable `KEY: value` lines: `BOARD` → `$BOARD`,
+`ISSUES` → `$ISSUES_ROOT` plus `$ISSUES_LAYOUT` from its `[layout]` suffix,
+`STATE-FIELD` → `$STATE_FIELD`, `OPEN-STATES` → `$OPEN_STATES`, `BRIEFS` →
+`$BRIEFS_DIR`, `ARCHIVE` → `$BRIEFS_ARCHIVE`, `CLOSEOUT` → `$CLOSEOUT_ADAPTER`,
+and `BOARD_ROOT` is the parent of `$BOARD`. Bind `$SKILL_DIR` to the
+`feature-brief` skill installed beside the `wf` CLI with
+`SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"`. If preflight
+exits `2`, no valid profile was found: stop and report — never assume a project.
 
 ## Rules
 
 1. **Locate and update each item's Obsidian issue/idea note in place:**
-   - Run `python3 /home/<user>/.config/opencode/skills/feature-brief/scripts/register_locate.py <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" --state-field "$STATE_FIELD" --open-states "$OPEN_STATES"`
+   - Run `python3 "$SKILL_DIR/scripts/register_locate.py" <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" --state-field "$STATE_FIELD" --open-states "$OPEN_STATES"`
      to find `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md` (nested) or
      `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md` (flat), including multi-repo slices.
    - Follow `<ISSUES_ROOT>/.agents/rules/issue-tracking.md` and

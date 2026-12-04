@@ -48,6 +48,12 @@ refers to a resolved profile value, not a literal path from another project.
 Multi-repo projects use one profile; per-repo exceptions (e.g. an in-repo
 register) live under `repos` in that profile.
 
+Bind `$SKILL_DIR` to the `feature-brief` skill installed beside the `wf` CLI you
+invoke: `SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"`, where
+`$WF` is the `wf` script path the harness installed (`install.py` links both into
+the same target; never inline a skill script path). Every `feature-brief` script
+below runs as `python3 "$SKILL_DIR/scripts/<name>.py"`.
+
 ## Conventions
 
 - Batch id: `YYYYMMDD-HHMM` from the current time (if that batch id already
@@ -211,7 +217,7 @@ status, target repo(s), one-line scope, target files, and its overlap topology:
   deterministic coverage check **before** calling `question`:
 
 ```bash
-python3 ~/.config/opencode/skills/feature-brief/scripts/register_locate.py --check-partition \
+python3 "$SKILL_DIR/scripts/register_locate.py" --check-partition \
   --requested "<ids-or-ranges>" \
   --lanes "A=...; B=..." \
   --deferred "<deferred-ids-or-empty>"
@@ -328,7 +334,7 @@ For each READY lane (as soon as it arrives and an implementer slot is free):
      --targeted` invocation (the full suite when `TEST SCOPE: full`) and any
      `KNOWN BASELINE FAILURES:`
      from the base check;
-   - `TEST SCOPE: targeted` (run targeted pytest `-q --tb=short` on affected
+   - `TEST SCOPE: targeted` (run the repo's targeted test gate on affected
      modules here; Phase 3 runs the full suite once on `review`);
    - `REGISTER CLOSE-OUT: deferred to the lead`;
    - `CLOSEOUT-FILE: $BOARD_ROOT/<batch>/closeout/<lane>.md`
@@ -384,11 +390,11 @@ Group successful items by repo. For each repo with at least one item:
      3. On conflict (`MERGE: CONFLICT (left in progress; ...)`): launch one
         `implementer` in `<merge-path>` with `BRIEF: pair-merge` (citing both
         briefs, `decisions`, and the conflicting files) to resolve the 2-way
-        conflict cleanly, pass lint + targeted pytest `-q --tb=short`, and
+        conflict cleanly, pass the repo's lint gate + targeted test gate, and
         commit the merge. If semantic ambiguity exists, abort
         (`git merge --abort`) and ask the operator.
-     4. On clean merge: run targeted pytest `-q --tb=short` on the combined
-        touched modules to catch semantic clashes early.
+     4. On clean merge: run the targeted test gate on the combined touched
+        modules to catch semantic clashes early.
      5. Record `$BOARD M-<XY>=d:<merge-sha> <X>=e <Y>=e`.
 1. Create the integration worktree (`<WORKTREES_ROOT>/<batch>/<repo>/review`, absolute path) from the same pinned base:
    `python3 ~/.config/opencode/wf worktree add <batch> <repo> review <pinned-sha>`
@@ -406,9 +412,11 @@ Group successful items by repo. For each repo with at least one item:
    items involved. Do not resolve conflicts silently.
 4. Mandatory lint & full test gate: run
    `python3 ~/.config/opencode/wf gate <repo> --at <review-path> --tail 0` and
-   report its exact
-   commands, exits, and count. If the full suite requires live services, use the
-   profile's `test_gate` or the touched subsystems instead.
+   report its exact commands, exits, and count. The gate command always comes
+   from the profile's `repos.<repo>.lint_gate` / `test_gate` (or
+   `test_gate_targeted`); when the profile declares none, take it from
+   `<repo>/AGENTS.md` and record the deviation. If the full suite requires live
+   services, use the profile's `test_gate` or the touched subsystems instead.
 5. Dedicated read-only diff review (`AUD` lane): after lint and tests pass on
    `<review-path>`, add an `AUD` lane (or `AUD-<repo>` in multi-repo batches)
    and launch `reviewer` (one per repo; shard only if a single repo merges >6

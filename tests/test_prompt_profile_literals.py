@@ -10,6 +10,14 @@ PROMPTS = (
     "workflows/commands/ship.md",
     "workflows/agents/shipper.md",
     "workflows/agents/lead.md",
+    "workflows/agents/register-sync.md",
+)
+# register-sync.md joins PREFLIGHT_PROMPTS once BUG-011 replaces its absolute script invocation.
+PREFLIGHT_PROMPTS = (
+    "workflows/commands/team.md",
+    "workflows/commands/ship.md",
+    "workflows/agents/shipper.md",
+    "workflows/agents/lead.md",
 )
 FORBIDDEN = (
     "example",
@@ -32,6 +40,9 @@ class PromptProfileLiteralsTest(unittest.TestCase):
                         lowered,
                         f"{rel} contains profile literal {literal!r}",
                     )
+        for rel in PREFLIGHT_PROMPTS:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
                 match = ABSOLUTE_HOME.search(text)
                 self.assertIsNone(
                     match,
@@ -63,6 +74,71 @@ class PromptReadBudgetMarkersTest(unittest.TestCase):
                     text,
                     f"{rel} is missing read-budget marker {marker!r}",
                 )
+
+
+ALL_PROMPTS = PROMPTS + (
+    "workflows/agents/brief-writer.md",
+    "workflows/agents/implementer.md",
+    "workflows/agents/reviewer.md",
+    "workflows/agents/register-sync.md",
+)
+
+
+class PromptToolchainNeutralityTest(unittest.TestCase):
+    """Guards BUG-011: prompts resolve scripts and gates from the profile.
+
+    The register-sync `wf preflight` literal asserted here is the seam BUG-008
+    left open when it rewrote that prompt's close-out dispatch.
+    """
+
+    def test_no_absolute_home_or_harness_skill_paths(self):
+        for rel in ALL_PROMPTS:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                match = ABSOLUTE_HOME.search(text)
+                self.assertIsNone(
+                    match,
+                    f"{rel} contains absolute home path {match.group(0) if match else ''}",
+                )
+                self.assertNotIn(
+                    "/skills/feature-brief/scripts/",
+                    text,
+                    f"{rel} inlines a feature-brief script path",
+                )
+
+    def test_skill_scripts_use_resolved_skill_dir(self):
+        for rel in (
+            "workflows/agents/lead.md",
+            "workflows/agents/brief-writer.md",
+            "workflows/agents/register-sync.md",
+        ):
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                self.assertIn(
+                    "$SKILL_DIR/scripts/",
+                    text,
+                    f"{rel} does not resolve feature-brief scripts via $SKILL_DIR",
+                )
+
+    def test_gate_commands_are_profile_or_repo_declared(self):
+        for rel in ("workflows/agents/lead.md", "workflows/agents/implementer.md"):
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            lowered = text.lower()
+            with self.subTest(rel=rel):
+                self.assertNotIn("pytest", lowered)
+                self.assertNotIn("pythonpath", lowered)
+                self.assertNotIn(".venv", lowered)
+                self.assertIn("wf gate", text)
+                self.assertIn("lint_gate", text)
+
+    def test_reviewer_uses_generic_pii_and_profile_roots(self):
+        text = (REPO_DIR / "workflows/agents/reviewer.md").read_text(encoding="utf-8")
+        lowered = text.lower()
+        for literal in ("national-id", "record", "/mnt/c/", "/home/"):
+            with self.subTest(literal=literal):
+                self.assertNotIn(literal, lowered)
+        self.assertIn("issues.adapter", text)
+        self.assertIn("briefs.dir", text)
 
 
 if __name__ == "__main__":

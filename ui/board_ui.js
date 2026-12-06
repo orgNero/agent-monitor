@@ -4,6 +4,7 @@ import {
   badge,
   classifyAge,
   classifyHeartbeat,
+  configureThresholds,
   deriveMonitorSummary,
   esc,
   filterBatchesByKind,
@@ -293,6 +294,7 @@ function initMonitor() {
       document.getElementById('age').textContent = '';
       return;
     }
+    configureThresholds(idx.thresholds);
     lastIndex = idx;
     const batches = idx.batches || [];
     const now = Date.now();

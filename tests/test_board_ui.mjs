@@ -17,6 +17,7 @@ import {
   cachePctOf,
   classifyAge,
   classifyHeartbeat,
+  configureThresholds,
   countStuckLanes,
   deriveMonitorSummary,
   effectiveBatch,
@@ -59,6 +60,52 @@ describe('constants alignment', () => {
     assert.equal(UPDATE_STALE_MS, 300000);
     assert.deepEqual([...TERMINAL_STATES].sort(), ['d', 'e', 'x']);
     assert.equal(STATE_ORDER.length, Object.keys(LBL).length);
+  });
+});
+
+describe('configureThresholds', () => {
+  const now = Date.now();
+
+  it('keeps defaults intact on invalid or missing input', () => {
+    configureThresholds(null);
+    configureThresholds(undefined);
+    configureThresholds({});
+    configureThresholds({ stale_ms: 0, stuck_ms: -1, heartbeat_warn_ms: 0 });
+    configureThresholds({ stale_ms: 60000.5, stuck_ms: '5000', heartbeat_warn_ms: null });
+    assert.equal(STALE_MS, 12 * 3600 * 1000);
+    assert.equal(STUCK_LANE_MS, 15 * 60 * 1000);
+    assert.equal(HEARTBEAT_WARN_SEC, 300);
+    assert.equal(UPDATE_STALE_MS, 300000);
+  });
+
+  it('moves classification boundaries and restores on default re-emit', () => {
+    configureThresholds({ stale_ms: 60000, stuck_ms: 5000, heartbeat_warn_ms: 60000 });
+    assert.equal(STALE_MS, 60000);
+    assert.equal(STUCK_LANE_MS, 5000);
+    assert.equal(HEARTBEAT_WARN_SEC, 60);
+    assert.equal(UPDATE_STALE_MS, 60000);
+    // classifyAge: 1 rounded minute now exceeds the 5s stuck threshold (default 15m would not warn)
+    assert.equal(classifyAge(now - 20000, false, now).warn, false);
+    assert.equal(classifyAge(now - 30000, false, now).warn, true);
+    // classifyHeartbeat: 61s exceeds the 60s warn threshold (default 300s would not warn)
+    assert.equal(classifyHeartbeat(now - 30000, now).warn, false);
+    assert.equal(classifyHeartbeat(now - 61000, now).warn, true);
+    // isLiveBatch: 90s old batch is stale under the 60s threshold (default 12h would be live)
+    assert.equal(isLiveBatch({ ts: now - 30000 }, undefined, now), true);
+    assert.equal(isLiveBatch({ ts: now - 90000 }, undefined, now), false);
+    // countStuckLanes: 6s lane is stuck under the 5s threshold
+    assert.equal(countStuckLanes({ lanes: [{ id: 'A', state: 'r', at: now - 6000 }] }, now), 1);
+    // Partial override: missing keys keep their current values
+    configureThresholds({ stale_ms: 120000 });
+    assert.equal(STALE_MS, 120000);
+    assert.equal(STUCK_LANE_MS, 5000);
+    assert.equal(HEARTBEAT_WARN_SEC, 60);
+    // Re-emit defaults so later tests see the shipped values
+    configureThresholds({ stale_ms: 12 * 3600 * 1000, stuck_ms: 15 * 60 * 1000, heartbeat_warn_ms: 300000 });
+    assert.equal(STALE_MS, 12 * 3600 * 1000);
+    assert.equal(STUCK_LANE_MS, 15 * 60 * 1000);
+    assert.equal(HEARTBEAT_WARN_SEC, 300);
+    assert.equal(UPDATE_STALE_MS, 300000);
   });
 });
 

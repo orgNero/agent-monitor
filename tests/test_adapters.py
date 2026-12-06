@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -94,6 +95,39 @@ class AdapterCommonTest(unittest.TestCase):
         self.assertTrue(norm.startswith("hello world "))
         self.assertNotIn("\n", norm)
         self.assertNotIn("\t", norm)
+
+    def test_collect_targets_uses_emitted_thresholds_with_default_fallback(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = pathlib.Path(tmp)
+            now_ms = int(time.time() * 1000)
+            for bid, age_ms in (("fresh-1h", 3600 * 1000), ("old-13h", 13 * 3600 * 1000)):
+                bdir = state_dir / bid
+                bdir.mkdir()
+                (bdir / "status.json").write_text(json.dumps({
+                    "batch": bid,
+                    "ts": now_ms - age_ms,
+                    "lanes": [{"id": "A", "session": "ses_" + bid, "state": "r"}],
+                }))
+            # Emitted stale_ms=24h: the 13h-old batch is live, the 1h-old one too
+            (state_dir / "batches.json").write_text(json.dumps(
+                {"thresholds": {"stale_ms": 24 * 3600 * 1000}}))
+            pulse, _, _, _ = c.collect_targets(state_dir)
+            self.assertEqual(sorted(p[0] for p in pulse), ["fresh-1h", "old-13h"])
+            # Emitted stale_ms=30m: the 1h-old batch is stale and drops out
+            (state_dir / "batches.json").write_text(json.dumps(
+                {"thresholds": {"stale_ms": 30 * 60 * 1000}}))
+            pulse, _, _, _ = c.collect_targets(state_dir)
+            self.assertEqual(pulse, [])
+            # Absent batches.json: documented 12h fallback applies (only 1h batch is live)
+            (state_dir / "batches.json").unlink()
+            pulse, _, _, _ = c.collect_targets(state_dir)
+            self.assertEqual(sorted(p[0] for p in pulse), ["fresh-1h"])
+            # Malformed thresholds fail open to the 12h default
+            (state_dir / "batches.json").write_text(json.dumps(
+                {"thresholds": {"stale_ms": "not-an-int"}}))
+            pulse, _, _, _ = c.collect_targets(state_dir)
+            self.assertEqual(sorted(p[0] for p in pulse), ["fresh-1h"])
 
     def test_extract_usage_tokens_handles_canonical_anthropic_and_openai(self):
         c = self.common

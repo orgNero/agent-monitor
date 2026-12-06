@@ -440,7 +440,7 @@ def cmd_check(a):
     else:
         print("ACTIVE BATCHES (0)")
     if open_stale:
-        print(f"STALE OPEN BATCHES ({len(open_stale)}, >12h):")
+        print(f"STALE OPEN BATCHES ({len(open_stale)}, >{state.STALE_MS // 3600000}h):")
         for line in open_stale:
             print(line)
 

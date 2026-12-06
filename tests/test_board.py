@@ -160,6 +160,11 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(by_id["agent-20261203-1006"]["kind"], "agent")
         self.assertTrue(by_id["agent-20261203-1006"]["done"])
         self.assertEqual(by_id["agent-20261203-1006"]["evidence"], "cafebabe")
+        # Thresholds are emitted for UI/watcher consumption (single source of truth)
+        self.assertEqual(
+            idx["thresholds"],
+            {"stale_ms": 43200000, "heartbeat_warn_ms": 300000, "stuck_ms": 900000},
+        )
 
         # Now BUG-300 is released and board check passes
         r = self.run_board("check", "--items", "BUG-300", expect=0)

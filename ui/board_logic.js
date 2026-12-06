@@ -10,11 +10,22 @@ export const LBL = {
 };
 
 export const STATE_ORDER = ['b', 'w', 'r', 'v', 'q', 'x', 'd', 'e'];
-export const STALE_MS = 12 * 3600 * 1000;
-export const STUCK_LANE_MS = 15 * 60 * 1000;
-export const HEARTBEAT_WARN_SEC = 300;
-export const UPDATE_STALE_MS = 300000;
+export let STALE_MS = 12 * 3600 * 1000;
+export let STUCK_LANE_MS = 15 * 60 * 1000;
+export let HEARTBEAT_WARN_SEC = 300;
+export let UPDATE_STALE_MS = 300000;
 export const TERMINAL_STATES = new Set(['d', 'e', 'x']);
+
+export function configureThresholds(t) {
+  if (!t || typeof t !== 'object') return;
+  const posInt = v => Number.isInteger(v) && v > 0;
+  if (posInt(t.stale_ms)) STALE_MS = t.stale_ms;
+  if (posInt(t.stuck_ms)) STUCK_LANE_MS = t.stuck_ms;
+  if (posInt(t.heartbeat_warn_ms)) {
+    HEARTBEAT_WARN_SEC = t.heartbeat_warn_ms / 1000;
+    UPDATE_STALE_MS = t.heartbeat_warn_ms;
+  }
+}
 
 export function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({

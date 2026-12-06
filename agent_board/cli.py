@@ -1,0 +1,233 @@
+"""Workspace-wide agent status board CLI and hardened read-only HTTP server.
+
+Tracks multi-lane /team batches, single-item /ship runs, and loose standalone
+agents in one workspace monitor (http://127.0.0.1:<port>/).
+
+  board monitor                                # start/reuse server, print workspace monitor URL
+  board serve [--restart] [batch]              # start/reuse server, print batch URL
+  board stop                                   # stop the board server
+  board check [--items "..."] [--repo R]       # check active runs & overlaps
+  board index                                  # rebuild batches.json index
+  board project [--json]                       # read & validate .team-status/project.json
+  board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--allow-overlap]
+  board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
+  board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--allow-overlap]
+  board agent start --repo R [--base S] [--task T] [--items "..."] [--worktree P] [--state r|b] [--id B] [--allow-overlap]
+  board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P]
+  board agent done [--batch B] [--evidence E] [--note T]
+  board agent fail [--batch B] [--note T] [--evidence E]
+  board pulse [--batch B] [--lane L] [--session S] [--tokens-in N --tokens-out N] "<activity>"
+  board usage [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]
+             [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
+  board use <batch>                            # bind an unbound session to a batch
+  board --batch <id> ...                       # explicit batch target (safe for subagents)
+  board A=r:th-022-029 C=d:81243ff             # lane=state[:evidence[:branch]]
+  board A=e B=e                                # mark lanes merged into review
+  board --repo A my-repo --repo-base my-repo main@sha1
+  board --brief A prompts/TH-022-029-x.md --worktree A <path> --session A ses_...
+  board --decision "text" --lane D             # durable decision log
+  board --standing "text"                      # batch-wide constraint / note
+  board --note C "blocker text"                # note / gate fact on a lane
+  board --state INT=d --note INT "4/5 merged"
+  board --done                                 # mark the batch/run complete
+  board show [--md]                            # compact summary / markdown table
+"""
+import os
+import sys
+import time
+
+from . import commands, profile, server, state, telemetry
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv:
+        state.die(__doc__)
+    if argv[0] == "_httpd":
+        return server.cmd_httpd(argv[1:])
+    if argv[0] == "stop":
+        return server.cmd_stop(argv[1:])
+    if argv[0] == "serve":
+        return server.cmd_serve(argv[1:])
+    if argv[0] == "monitor":
+        return server.cmd_monitor(argv[1:])
+    if argv[0] == "init":
+        return commands.cmd_init(argv[1:])
+    if argv[0] == "register":
+        return commands.cmd_register(argv[1:])
+    if argv[0] == "agent":
+        return commands.cmd_agent(argv[1:])
+    if argv[0] == "pulse":
+        return telemetry.cmd_pulse(argv[1:])
+    if argv[0] == "usage":
+        return telemetry.cmd_usage(argv[1:])
+    if argv[0] == "use":
+        return commands.cmd_use(argv[1:])
+    if argv[0] == "check":
+        return commands.cmd_check(argv[1:])
+    if argv[0] == "index":
+        return commands.cmd_index(argv[1:])
+    if argv[0] == "project":
+        return commands.cmd_project(argv[1:])
+    if "--batch" in argv:
+        i = argv.index("--batch")
+        if i + 1 >= len(argv):
+            state.die("--batch needs a batch id")
+        os.environ["BOARD_BATCH"] = argv[i + 1]
+        del argv[i:i + 2]
+
+    if not argv:
+        state.die("nothing to do")
+    if argv[0] == "show":
+        return commands.cmd_show(argv[1:], state.current_batch(for_write=False))
+
+    allow_overlap = False
+    if "--allow-overlap" in argv:
+        allow_overlap = True
+        argv = [x for x in argv if x != "--allow-overlap"]
+
+    batch = state.current_batch(for_write=True)
+    sid = state.session_id()
+    if sid:
+        owned = state.bindings().get(sid)
+        if owned and owned != batch:
+            state.die(f"session {sid} owns batch {owned!r}; refusing to mutate {batch!r}")
+    state.lock()
+    p, d = state.load(batch)
+
+    now = int(time.time() * 1000)
+    ts_str = time.strftime("%H:%M:%S")
+    before = {l["id"]: {k: l.get(k, "") for k in state.TRACKED_FIELDS} for l in d["lanes"]}
+    lane_decisions = []
+
+    i = 0
+    touched = []
+    changed = False
+    while i < len(argv):
+        tok = argv[i]
+        if tok.startswith("--"):
+            key = tok[2:]
+            if key == "done":
+                d["done"] = True
+                changed = True
+                i += 1
+                continue
+            if key == "add":
+                # --add ID "items"
+                if i + 2 >= len(argv):
+                    state.die("--add needs <ID> <items>")
+                lid, items = argv[i + 1], argv[i + 2]
+                add_ids = state.extract_item_ids(items)
+                if add_ids:
+                    live_items, stale_items, _ = state.check_overlaps(add_ids, exclude=batch)
+                    if stale_items:
+                        print(
+                            f"board: warning: stale open batch(es) also list items: "
+                            f"{state._format_item_hits(stale_items)}",
+                            file=sys.stderr,
+                        )
+                    if live_items:
+                        msg = f"item overlap with active batch(es): {state._format_item_hits(live_items)}"
+                        if allow_overlap:
+                            print(f"board: warning: {msg} (--allow-overlap)", file=sys.stderr)
+                        else:
+                            state.die(f"{msg}; exclude overlapping items or pass --allow-overlap")
+                lane = state._new_lane(lid, items, now, ts_str)
+                d["lanes"].append(lane)
+                before[lid] = {k: lane.get(k, "") for k in state.TRACKED_FIELDS}
+                touched.append(lid)
+                i += 3
+                continue
+            if key == "repo-base":
+                if i + 2 >= len(argv):
+                    state.die("--repo-base needs <repo> <branch@sha>")
+                rname, rbase = argv[i + 1], argv[i + 2]
+                repos = d.setdefault("repos", {})
+                if not repos and d.get("repo"):
+                    repos[d["repo"]] = d.get("base", "")
+                repos[rname] = rbase
+                state.sync_legacy_repo_fields(d)
+                changed = True
+                i += 3
+                continue
+            if key in ("decision", "standing", "note", "brief", "evidence", "branch",
+                       "worktree", "session", "state", "items", "repo"):
+                if key in ("decision", "standing"):
+                    if i + 1 >= len(argv):
+                        state.die(f"--{key} needs text")
+                    text = argv[i + 1]
+                    lane = ""
+                    j = i + 2
+                    if j + 1 < len(argv) and argv[j] == "--lane":
+                        lane = argv[j + 1]
+                        state.lane_or_die(d, lane)
+                        j += 2
+                    if key == "standing":
+                        d.setdefault("notes", []).append({"t": time.strftime("%H:%M"), "text": text})
+                    else:
+                        d.setdefault("decisions", []).append(
+                            {"t": time.strftime("%H:%M"), "lane": lane, "text": text}
+                        )
+                        if lane:
+                            lane_decisions.append((lane, text))
+                    changed = True
+                    i = j
+                    continue
+                if i + 2 >= len(argv):
+                    state.die(f"--{key} needs <lane> <value>")
+                lid = argv[i + 1]
+                val = argv[i + 2]
+                lane = state.lane_or_die(d, lid)
+                if key == "state":
+                    st = state.STATES.get(val.lower())
+                    if st is None:
+                        state.die(f"unknown state {val!r}; use q b w r v d x e")
+                    lane["state"] = st
+                elif key == "worktree" and val:
+                    lane[key] = profile._normalize_worktree(val)
+                else:
+                    lane[key] = val
+                touched.append(lid)
+                i += 3
+                continue
+            state.die(f"unknown flag {tok!r}")
+        state.apply_update(d, tok)
+        touched.append(tok.split("=", 1)[0])
+        i += 1
+
+    if not touched and not changed:
+        state.die("nothing to update")
+    if touched:
+        ids = set(touched)
+        for lane in d["lanes"]:
+            lid = lane["id"]
+            if lid not in ids:
+                continue
+            lane["at"] = now
+            prev = before.get(lid, {})
+            prev_state = prev.get("state", "")
+            new_state = lane["state"]
+            state_changed = new_state != prev_state
+            session_changed = lane.get("session", "") != prev.get("session", "")
+            if state_changed or session_changed:
+                lane.pop("activity", None)
+                lane.pop("heartbeat_at", None)
+            diff = {
+                k: lane.get(k, "") for k in state.TRACKED_FIELDS
+                if k != "state" and lane.get(k, "") != prev.get(k, "")
+            }
+            if state_changed or diff:
+                ev = {"at": now, "t": ts_str, "state": new_state}
+                if state_changed and prev_state:
+                    ev["from"] = prev_state
+                if diff:
+                    ev["changes"] = diff
+                lane.setdefault("history", []).append(ev)
+    for lid, text in lane_decisions:
+        lane = state.lane_or_die(d, lid)
+        lane.setdefault("history", []).append({
+            "at": now, "t": ts_str, "kind": "decision",
+            "state": lane["state"], "text": text,
+        })
+    state.save(p, d)
+    print(" ".join(f"{l['id']}={l['state']}" for l in d["lanes"] if l["id"] in touched))

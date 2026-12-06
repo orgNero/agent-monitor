@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import pathlib
@@ -885,6 +886,127 @@ class AgentBoardTest(unittest.TestCase):
         r = self.run_board("project", "--jsn", expect=2)
         self.assertIn("unknown project flag", r.stderr)
         self.assertIn("--jsn", r.stderr)
+
+    def test_symlink_only_board_empty_pythonpath_resolves_root_and_serves_assets(self):
+        outside_td = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_td.cleanup)
+        outside = pathlib.Path(outside_td.name)
+        state_dir = outside / ".team-status"
+        state_dir.mkdir()
+        board_link = state_dir / "board"
+        board_link.symlink_to(BOARD_BIN)
+
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
+                         "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
+                         "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
+                         "AGENT_BOARD_DIR", "BOARD_DIR", "AGENT_BOARD_BRIEFS",
+                         "BOARD_BRIEFS", "AGENT_BOARD_WORKTREES", "BOARD_WORKTREES",
+                         "AGENT_BOARD_ITEM_REGEX")
+        }
+        env["PYTHONPATH"] = ""
+
+        def run_link(*args, expect=0):
+            r = subprocess.run(
+                [str(board_link), *args],
+                cwd=str(outside),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(r.returncode, expect, f"args={args} out={r.stdout}\nerr={r.stderr}")
+            return r
+
+        self.addCleanup(lambda: subprocess.run(
+            [str(board_link), "stop"], cwd=str(outside), capture_output=True, text=True, env=env,
+        ))
+
+        run_link("agent", "start", "--repo", "demo", "--task", "symlink test", "--id", "agent-sym")
+        self.assertTrue((state_dir / "agent-sym" / "status.json").is_file())
+        self.assertFalse((state_dir / "index.html").exists())
+        self.assertFalse((state_dir / "brief.html").exists())
+
+        url = run_link("monitor").stdout.strip()
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+
+        with urllib.request.urlopen(url) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("Workspace monitor", resp.read().decode("utf-8"))
+
+        with urllib.request.urlopen(url + "brief.html") as resp:
+            self.assertEqual(resp.status, 200)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(url + "sessions.json")
+        try:
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            ctx.exception.close()
+
+    def test_direct_board_no_args_exits_2_with_usage(self):
+        r = subprocess.run([str(BOARD_BIN)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        for token in ("board monitor", "board serve", "board project"):
+            self.assertIn(token, r.stderr)
+
+    def test_package_imports_and_module_entrypoint(self):
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("AGENT_BOARD_DIR", "BOARD_DIR", "BOARD_BATCH")
+        }
+        env["PYTHONPATH"] = str(REPO_DIR)
+
+        code = (
+            "import pathlib, agent_board, agent_board.state, agent_board.profile, "
+            "agent_board.server, agent_board.telemetry, agent_board.commands, agent_board.cli\n"
+            f"assert agent_board.CODE_DIR == pathlib.Path({str(REPO_DIR)!r}).resolve()\n"
+            "assert all(hasattr(agent_board, n) for n in "
+            "('CODE_DIR', 'ROOT', 'SafeBoardHandler', 'configure_paths', 'load_project_profile', 'main'))\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(self.ws),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 0, f"out={r.stdout}\nerr={r.stderr}")
+
+        env["AGENT_BOARD_DIR"] = str(self.state)
+        r = subprocess.run(
+            [sys.executable, "-m", "agent_board", "check"],
+            cwd=str(self.ws),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 0, f"out={r.stdout}\nerr={r.stderr}")
+        self.assertIn("CHECK: OK", r.stdout)
+
+    def test_package_size_ceiling_and_stdlib_only_imports(self):
+        pkg_dir = REPO_DIR / "agent_board"
+        targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]
+        self.assertGreaterEqual(len(targets), 8)
+        allowed = set(sys.stdlib_module_names) | {"agent_board"}
+        for path in targets:
+            src = path.read_text(encoding="utf-8")
+            lines = src.splitlines()
+            self.assertLessEqual(
+                len(lines), 500,
+                f"{path.relative_to(REPO_DIR)} has {len(lines)} lines (ceiling: 500)",
+            )
+            tree = ast.parse(src, filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        self.assertIn(top, allowed, f"non-stdlib import {alias.name!r} in {path.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level > 0:
+                        continue
+                    top = (node.module or "").split(".", 1)[0]
+                    self.assertIn(top, allowed, f"non-stdlib import {node.module!r} in {path.name}")
 
 
 if __name__ == "__main__":

@@ -21,3 +21,13 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Run workflow skill tests
         run: python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run frontend unit tests
+        run: node --test tests/test_board_ui.mjs

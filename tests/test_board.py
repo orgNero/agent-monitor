@@ -172,29 +172,72 @@ class AgentBoardTest(unittest.TestCase):
         url = r.stdout.strip()
         self.assertTrue(url.startswith("http://127.0.0.1:"))
 
-        # Root serves index.html (200)
+        # Root serves slim index.html (200) referencing extracted static assets
         with urllib.request.urlopen(url) as resp:
             body = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
-            self.assertIn("Workspace monitor", body)
+            self.assertIn("/ui/board.css", body)
+            self.assertIn("/ui/board_ui.js", body)
 
         # batches.json is served (200)
         with urllib.request.urlopen(url + "batches.json") as resp:
             data = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(data["batches"][0]["batch"], "agent-smoke")
 
-        # brief.html is served (200)
+        # brief.html is served (200) referencing extracted static assets
         with urllib.request.urlopen(url + "brief.html") as resp:
+            body = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
+            self.assertIn("/ui/brief.css", body)
+            self.assertIn("/ui/brief_ui.js", body)
 
-        # sessions.json, board, and dotfiles return 403
-        for blocked in ("sessions.json", "board", ".lock", ".git/HEAD"):
+        # All 5 /ui/* assets are served with explicit CSS/JS Content-Type
+        expected_ui = {
+            "ui/board.css": "text/css",
+            "ui/board_logic.js": "text/javascript",
+            "ui/board_ui.js": "text/javascript",
+            "ui/brief.css": "text/css",
+            "ui/brief_ui.js": "text/javascript",
+        }
+        for rel, mime in expected_ui.items():
+            with urllib.request.urlopen(url + rel) as resp:
+                self.assertEqual(resp.status, 200, f"{rel} should return 200")
+                self.assertIn(mime, resp.headers.get("Content-Type", ""), f"{rel} MIME mismatch")
+                content = resp.read().decode("utf-8")
+                if rel == "ui/board_ui.js":
+                    self.assertIn("Workspace monitor", content)
+
+        # Unlisted /ui/ paths and non-allowlisted repo files return 404 (never expose CODE_DIR)
+        for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + missing)
+            try:
+                self.assertEqual(ctx.exception.code, 404, f"{missing} should return 404")
+            finally:
+                ctx.exception.close()
+
+        # sessions.json, board, dotfiles, and traversal paths return 403
+        for blocked in ("sessions.json", "board", ".lock", ".git/HEAD", "ui/../sessions.json", "ui/.env"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(url + blocked)
             try:
                 self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
             finally:
                 ctx.exception.close()
+
+        # Out-of-tree symlink placed at state/ui/evil.js returns 403
+        outside_td = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_td.cleanup)
+        outside_file = pathlib.Path(outside_td.name) / "secret.js"
+        outside_file.write_text("console.log('leak');\n", encoding="utf-8")
+        (self.state / "ui").mkdir(exist_ok=True)
+        (self.state / "ui" / "evil.js").symlink_to(outside_file)
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(url + "ui/evil.js")
+        try:
+            self.assertEqual(ctx.exception.code, 403, "out-of-tree symlink state/ui/evil.js should return 403")
+        finally:
+            ctx.exception.close()
 
     def test_stale_open_batch_warns_instead_of_blocking(self):
         stale_p = self.state / "20261201-1210" / "status.json"
@@ -926,19 +969,60 @@ class AgentBoardTest(unittest.TestCase):
         self.assertTrue((state_dir / "agent-sym" / "status.json").is_file())
         self.assertFalse((state_dir / "index.html").exists())
         self.assertFalse((state_dir / "brief.html").exists())
+        self.assertFalse((state_dir / "ui").exists())
 
         url = run_link("monitor").stdout.strip()
         self.assertTrue(url.startswith("http://127.0.0.1:"))
 
         with urllib.request.urlopen(url) as resp:
+            body = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
-            self.assertIn("Workspace monitor", resp.read().decode("utf-8"))
+            self.assertIn("/ui/board.css", body)
+            self.assertIn("/ui/board_ui.js", body)
 
         with urllib.request.urlopen(url + "brief.html") as resp:
+            body = resp.read().decode("utf-8")
             self.assertEqual(resp.status, 200)
+            self.assertIn("/ui/brief.css", body)
+            self.assertIn("/ui/brief_ui.js", body)
 
+        expected_ui = {
+            "ui/board.css": "text/css",
+            "ui/board_logic.js": "text/javascript",
+            "ui/board_ui.js": "text/javascript",
+            "ui/brief.css": "text/css",
+            "ui/brief_ui.js": "text/javascript",
+        }
+        for rel, mime in expected_ui.items():
+            with urllib.request.urlopen(url + rel) as resp:
+                self.assertEqual(resp.status, 200, f"{rel} should return 200")
+                self.assertIn(mime, resp.headers.get("Content-Type", ""), f"{rel} MIME mismatch")
+                content = resp.read().decode("utf-8")
+                if rel == "ui/board_ui.js":
+                    self.assertIn("Workspace monitor", content)
+
+        for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + missing)
+            try:
+                self.assertEqual(ctx.exception.code, 404, f"{missing} should return 404")
+            finally:
+                ctx.exception.close()
+
+        for blocked in ("sessions.json", "ui/../sessions.json", "ui/.env"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + blocked)
+            try:
+                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
+            finally:
+                ctx.exception.close()
+
+        outside_secret = outside / "leak.js"
+        outside_secret.write_text("console.log('leak');\n", encoding="utf-8")
+        (state_dir / "ui").mkdir(exist_ok=True)
+        (state_dir / "ui" / "evil.js").symlink_to(outside_secret)
         with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(url + "sessions.json")
+            urllib.request.urlopen(url + "ui/evil.js")
         try:
             self.assertEqual(ctx.exception.code, 403)
         finally:

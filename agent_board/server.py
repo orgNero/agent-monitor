@@ -16,7 +16,20 @@ import urllib.parse
 
 from . import profile, state
 
-STATIC_ASSETS = frozenset({"index.html", "brief.html"})
+STATIC_ASSETS = frozenset({
+    "index.html",
+    "brief.html",
+    "ui/board.css",
+    "ui/board_logic.js",
+    "ui/board_ui.js",
+    "ui/brief.css",
+    "ui/brief_ui.js",
+})
+
+
+def _static_asset_path(rel_path):
+    """Resolve a bundled static UI asset path (single chokepoint for packaging)."""
+    return state.CODE_DIR / rel_path
 SECRET_NAME_PATTERNS = (
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
     "*.secret", "*.secret.*", "secrets.*",
@@ -102,9 +115,10 @@ def _is_path_allowed(url_parts, fs_path):
     except OSError:
         return False
 
-    # Allow static UI assets (index.html, brief.html) served from CODE_DIR
-    if len(url_parts) == 1 and url_parts[0] in STATIC_ASSETS:
-        code_asset = (state.CODE_DIR / url_parts[0]).resolve()
+    # Allow static UI assets served from CODE_DIR
+    rel = "/".join(url_parts)
+    if rel in STATIC_ASSETS:
+        code_asset = _static_asset_path(rel).resolve()
         if resolved == code_asset:
             return True
 
@@ -141,6 +155,13 @@ class _ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
 class SafeBoardHandler(http.server.SimpleHTTPRequestHandler):
     """Read-only HTTP handler blocking dotfiles, secrets, and out-of-tree symlinks."""
 
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+    }
+
     def translate_path(self, path):
         raw = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
         parts = [p for p in raw.split("/") if p]
@@ -148,12 +169,13 @@ class SafeBoardHandler(http.server.SimpleHTTPRequestHandler):
             cand = state.ROOT / "index.html"
             if cand.exists():
                 return str(cand)
-            return str(state.CODE_DIR / "index.html")
-        if len(parts) == 1 and parts[0] in STATIC_ASSETS:
-            cand = state.ROOT / parts[0]
+            return str(_static_asset_path("index.html"))
+        rel = "/".join(parts)
+        if rel in STATIC_ASSETS:
+            cand = state.ROOT / rel
             if cand.exists():
                 return str(cand)
-            return str(state.CODE_DIR / parts[0])
+            return str(_static_asset_path(rel))
         return super().translate_path(path)
 
     def _url_parts(self):

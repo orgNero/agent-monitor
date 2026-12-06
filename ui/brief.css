@@ -1,0 +1,8 @@
+:root{color-scheme:dark}
+body{margin:0;padding:16px 22px 60px;background:#12141a;color:#d7dae0;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{position:sticky;top:0;background:#12141a;border-bottom:1px solid #2a2f3a;padding:6px 0 8px;margin-bottom:12px;display:flex;gap:14px;align-items:baseline}
+h1{font-size:13px;margin:0;color:#fff;font-weight:600}
+a{color:#8fb7ff;text-decoration:none;font-size:12px}
+a:hover{text-decoration:underline}
+pre{white-space:pre-wrap;word-break:break-word;max-width:98ch;margin:0}
+em{color:#ff7b86;font-style:normal}

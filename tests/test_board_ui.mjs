@@ -1,0 +1,443 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  HEARTBEAT_WARN_SEC,
+  LBL,
+  STALE_MS,
+  STATE_ORDER,
+  STUCK_LANE_MS,
+  TERMINAL_STATES,
+  UPDATE_STALE_MS,
+  aggregateActiveTokens,
+  ago,
+  badge,
+  briefCell,
+  briefRel,
+  cachePctOf,
+  classifyAge,
+  classifyHeartbeat,
+  countStuckLanes,
+  deriveMonitorSummary,
+  effectiveBatch,
+  enc,
+  esc,
+  filterBatchesByKind,
+  fmtChange,
+  fmtDur,
+  fmtTok,
+  hasCacheMetrics,
+  historyRow,
+  isLiveBatch,
+  isUpdateStale,
+  itemsCell,
+  kindBadge,
+  laneSummaryCell,
+  laneTableRows,
+  normalizeRepos,
+  partitionBatches,
+  renderAlerts,
+  renderDecisions,
+  renderNotes,
+  sessionBtn,
+  sessionCell,
+  shouldWarnCache,
+  stateCell,
+  statusBadges,
+  sumUsage,
+  tokTitle,
+  tokensCell,
+  worktreeRel,
+  wtCell,
+} from '../ui/board_logic.js';
+
+describe('constants alignment', () => {
+  it('matches Python state thresholds and terminal states', () => {
+    assert.equal(STALE_MS, 12 * 3600 * 1000);
+    assert.equal(STUCK_LANE_MS, 15 * 60 * 1000);
+    assert.equal(HEARTBEAT_WARN_SEC, 300);
+    assert.equal(UPDATE_STALE_MS, 300000);
+    assert.deepEqual([...TERMINAL_STATES].sort(), ['d', 'e', 'x']);
+    assert.equal(STATE_ORDER.length, Object.keys(LBL).length);
+  });
+});
+
+describe('legacy vs current usage & 7c1a983 cache-health regression', () => {
+  it('formats token counts compactly', () => {
+    assert.equal(fmtTok(0), '0');
+    assert.equal(fmtTok(999), '999');
+    assert.equal(fmtTok(1000), '1k');
+    assert.equal(fmtTok(1550), '1.6k');
+    assert.equal(fmtTok(125000), '125k');
+    assert.equal(fmtTok(1000000), '1M');
+    assert.equal(fmtTok(2450000), '2.45M');
+    assert.equal(fmtTok(12500000), '12.5M');
+  });
+
+  it('does NOT warn on legacy 4-key usage records (raw or via sumUsage)', () => {
+    const legacyRaw = { in: 12000, out: 3400, cache: 0, reasoning: 0 };
+    assert.equal(cachePctOf(legacyRaw), 0);
+    assert.equal(hasCacheMetrics(legacyRaw), false);
+    assert.equal(shouldWarnCache(legacyRaw), false);
+    const rawHtml = tokensCell(legacyRaw);
+    assert.ok(!rawHtml.includes('tok-warn'), `unexpected warning in ${rawHtml}`);
+    assert.ok(rawHtml.includes('12k'));
+    assert.ok(rawHtml.includes('3.4k'));
+
+    const legacyDoc = { usage: { ses_legacy: { lane: 'A', ...legacyRaw } } };
+    const summed = sumUsage(legacyDoc, 'A');
+    assert.ok(summed);
+    assert.equal(summed.metrics, false);
+    assert.equal(summed.cachePct, 0);
+    assert.equal(hasCacheMetrics(summed), false);
+    assert.equal(shouldWarnCache(summed), false);
+    const sumHtml = tokensCell(summed);
+    assert.ok(!sumHtml.includes('tok-warn'), `unexpected warning for summed legacy doc: ${sumHtml}`);
+  });
+
+  it('warns when telemetry is present and cache hit < 90%, and stays quiet at >= 90%', () => {
+    const lowByFlag = { in: 2000, out: 500, cache: 1000, reasoning: 0, metrics: true };
+    assert.equal(hasCacheMetrics(lowByFlag), true);
+    assert.equal(shouldWarnCache(lowByFlag), true);
+    assert.ok(tokensCell(lowByFlag).includes('<span class="tok-warn">⚠</span>'));
+
+    const lowByPeak = { in: 1010, out: 200, cache: 8990, peak_ctx: 42000 };
+    assert.ok(cachePctOf(lowByPeak) < 90);
+    assert.equal(hasCacheMetrics(lowByPeak), true);
+    assert.equal(shouldWarnCache(lowByPeak), true);
+    assert.ok(tokensCell(lowByPeak).includes('<span class="tok-warn">⚠</span>'));
+
+    const exact90 = { in: 1000, out: 200, cache: 9000, peak_ctx: 42000 };
+    assert.equal(cachePctOf(exact90), 90);
+    assert.equal(hasCacheMetrics(exact90), true);
+    assert.equal(shouldWarnCache(exact90), false);
+    assert.ok(!tokensCell(exact90).includes('tok-warn'));
+
+    const highCache = { in: 500, out: 200, cache: 9500, steps: 12 };
+    assert.equal(shouldWarnCache(highCache), false);
+    assert.ok(!tokensCell(highCache).includes('tok-warn'));
+  });
+
+  it('warns unconditionally when cache_drops > 0 even at >= 90% cache hit', () => {
+    const dropped = { in: 200, out: 100, cache: 9800, cache_drops: 1, cold_in: 5000 };
+    assert.ok(cachePctOf(dropped) >= 90);
+    assert.equal(shouldWarnCache(dropped), true);
+    const html = tokensCell(dropped);
+    assert.ok(html.includes('<span class="tok-warn">⚠</span>'));
+    assert.ok(tokTitle(dropped).includes('cache drops 1 (+5k cold)'));
+
+    const droppedWithFalseFlag = { in: 200, out: 100, cache: 9800, metrics: false, cache_drops: 2 };
+    assert.equal(shouldWarnCache(droppedWithFalseFlag), true);
+  });
+
+  it('aggregates usage across sessions and per lane via sumUsage', () => {
+    const doc = {
+      usage: {
+        s1: { lane: 'A', in: 1000, out: 400, cache: 9000, reasoning: 100, peak_ctx: 30000, cache_drops: 0, cold_in: 0, steps: 5 },
+        s2: { lane: 'A', in: 500, out: 100, cache: 4500, reasoning: 50, peak_ctx: 50000, cache_drops: 1, cold_in: 2000, steps: 3 },
+        s3: { lane: 'LEAD', in: 2000, out: 500, cache: 0, reasoning: 0 },
+      },
+    };
+    const laneA = sumUsage(doc, 'A');
+    assert.equal(laneA.in, 1500);
+    assert.equal(laneA.out, 500);
+    assert.equal(laneA.cache, 13500);
+    assert.equal(laneA.reasoning, 150);
+    assert.equal(laneA.sessions, 2);
+    assert.equal(laneA.peak_ctx, 50000);
+    assert.equal(laneA.cache_drops, 1);
+    assert.equal(laneA.cold_in, 2000);
+    assert.equal(laneA.steps, 8);
+    assert.equal(laneA.metrics, true);
+    assert.equal(laneA.cachePct, 90);
+
+    const lead = sumUsage(doc, 'LEAD');
+    assert.equal(lead.metrics, false);
+    assert.equal(shouldWarnCache(lead), false);
+
+    assert.equal(sumUsage(doc, 'MISSING'), null);
+    assert.equal(sumUsage({ usage: { s0: { in: 0, out: 0, cache: 0, reasoning: 0 } } }), null);
+    assert.equal(tokensCell(null), '<span class="dim">—</span>');
+  });
+
+  it('keeps aggregateActiveTokens metrics=false for legacy-only batches', () => {
+    const legacyFromSum = sumUsage({ usage: { s1: { in: 4000, out: 1000, cache: 0, reasoning: 0 } } });
+    const aggLegacy = aggregateActiveTokens([
+      { tokens: { in: 2000, out: 500, cache: 0, reasoning: 0 } },
+      { tokens: legacyFromSum },
+    ]);
+    assert.equal(aggLegacy.in, 6000);
+    assert.equal(aggLegacy.out, 1500);
+    assert.equal(aggLegacy.metrics, false);
+    assert.equal(hasCacheMetrics(aggLegacy), false);
+    assert.equal(shouldWarnCache(aggLegacy), false);
+
+    const aggModern = aggregateActiveTokens([
+      { tokens: { in: 2000, out: 500, cache: 1000, peak_ctx: 20000, steps: 4 } },
+      { tokens: { in: 1000, out: 200, cache: 2000, peak_ctx: 60000, cache_drops: 1, cold_in: 1200, steps: 6 } },
+    ]);
+    assert.equal(aggModern.metrics, true);
+    assert.equal(aggModern.peak_ctx, 60000);
+    assert.equal(aggModern.cache_drops, 1);
+    assert.equal(aggModern.cold_in, 1200);
+    assert.equal(aggModern.steps, 10);
+    assert.equal(shouldWarnCache(aggModern), true);
+  });
+});
+
+describe('thresholds, staleness & formatting', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('classifies lane age with 15m warning threshold and quiet terminal states', () => {
+    assert.deepEqual(classifyAge(NOW - 20_000, false, NOW), { minutes: 0, text: '', warn: false });
+    assert.deepEqual(classifyAge(NOW - 14 * 60_000, false, NOW), { minutes: 14, text: '14m', warn: false });
+    assert.deepEqual(classifyAge(NOW - 15 * 60_000, false, NOW), { minutes: 15, text: '15m', warn: true });
+    assert.deepEqual(classifyAge(NOW - 45 * 60_000, true, NOW), { minutes: 45, text: '45m', warn: false });
+  });
+
+  it('classifies heartbeat with 300s warning threshold', () => {
+    assert.deepEqual(classifyHeartbeat(NOW + 5000, NOW), { seconds: 0, text: '0s', warn: false });
+    assert.deepEqual(classifyHeartbeat(NOW - 59_000, NOW), { seconds: 59, text: '59s', warn: false });
+    assert.deepEqual(classifyHeartbeat(NOW - 60_000, NOW), { seconds: 60, text: '1m', warn: false });
+    assert.deepEqual(classifyHeartbeat(NOW - 299_000, NOW), { seconds: 299, text: '5m', warn: false });
+    assert.deepEqual(classifyHeartbeat(NOW - 300_000, NOW), { seconds: 300, text: '5m', warn: true });
+  });
+
+  it('detects stale updates at 5m boundary only when live', () => {
+    assert.equal(isUpdateStale(NOW - 300_000, true, NOW), false);
+    assert.equal(isUpdateStale(NOW - 300_001, true, NOW), true);
+    assert.equal(isUpdateStale(NOW - 600_000, false, NOW), false);
+    assert.equal(isUpdateStale(0, true, NOW), false);
+  });
+
+  it('classifies live batches at 12h boundary and respects done=true', () => {
+    assert.equal(isLiveBatch({ done: false, ts: NOW - STALE_MS + 1 }, null, NOW), true);
+    assert.equal(isLiveBatch({ done: false, ts: NOW - STALE_MS }, null, NOW), false);
+    assert.equal(isLiveBatch({ done: true, ts: NOW }, null, NOW), false);
+    assert.equal(isLiveBatch({ done: false, ts: 0 }, { done: false, ts: NOW - 1000 }, NOW), true);
+    assert.equal(isLiveBatch({ done: false, ts: NOW }, { done: true, ts: NOW }, NOW), false);
+  });
+
+  it('counts stuck lanes excluding terminal states d/e/x', () => {
+    const doc = {
+      lanes: [
+        { id: 'A', state: 'r', at: NOW - 15 * 60_000 }, // stuck
+        { id: 'B', state: 'b', at: NOW - 14 * 60_000 }, // ok
+        { id: 'C', state: 'd', at: NOW - 60 * 60_000 }, // terminal
+        { id: 'D', state: 'e', at: NOW - 60 * 60_000 }, // terminal
+        { id: 'E', state: 'x', at: NOW - 60 * 60_000 }, // terminal
+        { id: 'F', state: 'v', at: NOW - 20 * 60_000 }, // stuck
+      ],
+    };
+    assert.equal(countStuckLanes(doc, NOW), 2);
+  });
+
+  it('renders statusBadges for active/stale/done, failed count, and stuck lanes', () => {
+    const activeHtml = statusBadges({
+      batch: 'b1',
+      done: false,
+      states: { r: 1, x: 2 },
+      _doc: { lanes: [{ id: 'A', state: 'r', at: NOW - 20 * 60_000 }] },
+    }, true, NOW);
+    assert.ok(activeHtml.includes('s-active'));
+    assert.ok(activeHtml.includes('2 failed'));
+    assert.ok(activeHtml.includes('1 stuck ≥15m'));
+
+    const staleHtml = statusBadges({
+      batch: 'b2',
+      done: false,
+      states: { r: 1 },
+      _doc: { lanes: [{ id: 'A', state: 'r', at: NOW - 20 * 60_000 }] },
+    }, false, NOW);
+    assert.ok(staleHtml.includes('s-stale'));
+    assert.ok(!staleHtml.includes('stuck'));
+
+    const doneHtml = statusBadges({ batch: 'b3', done: true, states: { d: 1 } }, false, NOW);
+    assert.ok(doneHtml.includes('s-done'));
+  });
+
+  it('formats relative times (ago) and durations (fmtDur)', () => {
+    assert.equal(ago(0, NOW), '');
+    assert.equal(ago(NOW - 20_000, NOW), 'now');
+    assert.equal(ago(NOW - 5 * 60_000, NOW), '5m ago');
+    assert.equal(ago(NOW - 60 * 60_000, NOW), '1h ago');
+    assert.equal(ago(NOW - 95 * 60_000, NOW), '1h 35m ago');
+    assert.equal(ago(NOW - 48 * 3600_000, NOW), '2d ago');
+
+    assert.equal(fmtDur(0), '');
+    assert.equal(fmtDur(999), '');
+    assert.equal(fmtDur(5000), '+5s');
+    assert.equal(fmtDur(60_000), '+1m');
+    assert.equal(fmtDur(65_000), '+1m 5s');
+    assert.equal(fmtDur(3600_000), '+1h');
+    assert.equal(fmtDur(3660_000), '+1h 1m');
+  });
+});
+
+describe('batch derivation, overlap detection & filtering', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('normalizes repos and partitions batches into active, stale, and done', () => {
+    assert.deepEqual(normalizeRepos({ repo: 'agent-board', base: 'main@abc' }), { 'agent-board': 'main@abc' });
+    assert.deepEqual(normalizeRepos({ repos: { a: 'main', b: 'dev' }, repo: 'ignored' }), { a: 'main', b: 'dev' });
+
+    const detailMap = new Map([
+      ['b-active', { doc: { batch: 'b-active', kind: 'team', done: false, ts: NOW - 1000, repo: 'repo-a', base: 'main', lanes: [{ id: 'A', state: 'r', items: 'BUG-1' }] } }],
+    ]);
+    const raw = [
+      { batch: 'b-active', ts: NOW - 5000, done: false },
+      { batch: 'b-stale', ts: NOW - STALE_MS - 1000, done: false, kind: 'ship' },
+      { batch: 'b-done', ts: NOW - 1000, done: true, kind: 'agent' },
+    ];
+    const part = partitionBatches(raw, detailMap, NOW);
+    assert.equal(part.batches.length, 3);
+    assert.deepEqual(part.active.map(b => b.batch), ['b-active']);
+    assert.deepEqual(part.stale.map(b => b.batch), ['b-stale']);
+    assert.deepEqual(part.done.map(b => b.batch), ['b-done']);
+    assert.deepEqual(part.active[0].states, { r: 1 });
+    assert.equal(effectiveBatch({ batch: 'x' }, null).kind, 'team');
+  });
+
+  it('detects shared repos and duplicate claimed items across team/ship/agent runs', () => {
+    const active = [
+      { batch: 't1', kind: 'team', repos: { 'repo-a': 'main', 'repo-b': 'main' }, items: ['BUG-1', 'BUG-2'], states: { r: 2 } },
+      { batch: 's1', kind: 'ship', repos: { 'repo-a': 'main' }, items: ['BUG-2'], states: { b: 1 } },
+      { batch: 'a1', kind: 'agent', repos: { 'repo-b': 'main' }, items: ['EX-IDEA-9'], states: { r: 1 } },
+    ];
+    const summary = deriveMonitorSummary(active);
+    assert.deepEqual([...summary.sharedRepos].sort(), ['repo-a', 'repo-b']);
+    assert.equal(summary.dupItems.length, 1);
+    assert.equal(summary.dupItems[0][0], 'BUG-2');
+    assert.deepEqual(summary.dupItems[0][1].map(b => b.batch), ['t1', 's1']);
+    assert.equal(summary.totals.r, 3);
+    assert.equal(summary.totals.b, 1);
+    assert.deepEqual(summary.kindCounts, { team: 1, ship: 1, agent: 1 });
+
+    const alerts = renderAlerts(summary.dupItems, summary.sharedRepos, summary.repoOwners);
+    assert.ok(alerts.includes('ITEM CONFLICT:'));
+    assert.ok(alerts.includes('BUG-2 claimed by [team] t1, [ship] s1'));
+    assert.ok(alerts.includes('SHARED REPO:'));
+    assert.ok(alerts.includes('repo-a active in [team] t1, [ship] s1'));
+    assert.ok(alerts.includes('repo-b active in [team] t1, [agent] a1'));
+  });
+
+  it('emits no alerts for disjoint runs and filters by kind', () => {
+    const active = [
+      { batch: 't1', kind: 'team', repos: { 'repo-a': 'main' }, items: ['BUG-1'], states: { r: 1 } },
+      { batch: 'a1', kind: 'agent', repos: { 'repo-b': 'main' }, items: ['BUG-2'], states: { r: 1 } },
+      { batch: 't2', repos: { 'repo-c': 'main' }, items: ['BUG-3'], states: { q: 1 } },
+    ];
+    const summary = deriveMonitorSummary(active);
+    assert.equal(summary.sharedRepos.size, 0);
+    assert.equal(summary.dupItems.length, 0);
+    assert.equal(renderAlerts(summary.dupItems, summary.sharedRepos, summary.repoOwners), '');
+
+    assert.equal(filterBatchesByKind(active, 'all').length, 3);
+    assert.deepEqual(filterBatchesByKind(active, 'team').map(b => b.batch), ['t1', 't2']);
+    assert.deepEqual(filterBatchesByKind(active, 'agent').map(b => b.batch), ['a1']);
+    assert.deepEqual(filterBatchesByKind(active, 'ship'), []);
+  });
+});
+
+describe('XSS escaping & path traversal hardening', () => {
+  const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+
+  it('escapes HTML special characters and encodes URL path segments', () => {
+    const out = esc(XSS);
+    assert.ok(!out.includes('<script>'));
+    assert.ok(!out.includes('"'));
+    assert.ok(out.includes('&lt;script&gt;alert(1)&lt;/script&gt;&quot; onclick=&quot;alert(2)&quot; &amp;&lt;&gt;'));
+    assert.equal(esc(null), '');
+    assert.equal(enc('a b/c?d'), 'a%20b/c%3Fd');
+  });
+
+  it('validates briefRel and rejects traversal paths', () => {
+    assert.equal(briefRel('/mnt/c/Users/x/prompts/EX-IDEA-045.md'), 'EX-IDEA-045.md');
+    assert.equal(briefRel('C:\\Users\\x\\prompts\\sub\\BUG-1.md'), 'sub/BUG-1.md');
+    assert.equal(briefRel('./BUG-1.md'), 'BUG-1.md');
+    assert.equal(briefRel('/tmp/some/BUG-1.md'), 'BUG-1.md');
+    assert.equal(briefRel('../secret.md'), '');
+    assert.equal(briefRel('\\..\\x'), '');
+    assert.equal(briefRel('..\\x'), '');
+    assert.equal(briefRel('/prompts/../secret.md'), '');
+    assert.equal(briefRel('sub/./secret.md'), '');
+    assert.equal(briefRel('.'), '');
+    assert.equal(briefRel('..'), '');
+    assert.equal(briefRel(''), '');
+  });
+
+  it('validates worktreeRel and rejects traversal paths', () => {
+    assert.equal(worktreeRel('/home/u/repos/.worktrees/agent-board/20261206/EX-IDEA-045/'), 'agent-board/20261206/EX-IDEA-045');
+    assert.equal(worktreeRel('C:\\repos\\.worktrees\\foo\\bar'), 'foo/bar');
+    assert.equal(worktreeRel('/home/u/repos/plain-dir'), '');
+    assert.equal(worktreeRel('/home/u/repos/.worktrees/foo/../secret'), '');
+  });
+
+  it('renders safe HTML without raw XSS payloads across all cell and section renderers', () => {
+    const assertSafe = (html, label) => {
+      assert.ok(!html.includes('<script>'), `${label} leaked <script>: ${html}`);
+      assert.ok(!html.includes('" onclick="'), `${label} leaked attribute injection: ${html}`);
+    };
+
+    assertSafe(briefCell({ brief: '../secret.md' }), 'briefCell traversal');
+    assert.ok(!briefCell({ brief: '../secret.md' }).includes('<a '));
+    assertSafe(briefCell({ brief: '\\..\\x' }), 'briefCell backslash traversal');
+    assert.ok(!briefCell({ brief: '\\..\\x' }).includes('<a '));
+    assertSafe(briefCell({ brief: XSS }), 'briefCell xss');
+    assert.equal(briefCell({ brief: 'direct' }), '<span class="dim">direct</span>');
+    assert.equal(briefCell({}), '—');
+
+    assertSafe(wtCell({ worktree: '/home/u/.worktrees/' + XSS }), 'wtCell xss');
+    assert.ok(!wtCell({ worktree: '/home/u/.worktrees/a/../b' }).includes('<a '));
+    assert.equal(wtCell({}), '—');
+
+    const doc = {
+      repo: 'repo-main',
+      ts: 1_700_000_000_000,
+      lanes: [{
+        id: 'A',
+        repo: XSS,
+        items: XSS,
+        state: 'r',
+        activity: XSS,
+        heartbeat_at: 1_700_000_000_000,
+        brief: '/x/prompts/' + XSS + '.md',
+        branch: XSS,
+        worktree: '/x/.worktrees/' + XSS,
+        evidence: XSS,
+        note: XSS,
+        session: XSS,
+        history: [
+          { t: '12:00:00', at: 1_700_000_000_000, kind: 'init', state: 'q' },
+          { t: '12:01:00', at: 1_700_000_060_000, from: 'q', state: 'r', changes: { note: XSS, brief: '../secret.md', session: XSS, cleared_k: '' } },
+          { t: '12:02:00', at: 1_700_000_120_000, kind: 'decision', text: XSS },
+          { t: '12:03:00', at: 1_700_000_180_000, kind: 'pulse', text: XSS },
+        ],
+      }],
+      decisions: [{ t: '12:00', lane: XSS, text: XSS }],
+      notes: [{ text: XSS }],
+      usage: { [XSS]: { lane: 'A', in: 100, out: 50, cache: 0, reasoning: 0 } },
+    };
+
+    assertSafe(itemsCell(doc.lanes[0], doc, true), 'itemsCell');
+    assertSafe(stateCell(doc.lanes[0], doc), 'stateCell');
+    assertSafe(sessionCell(doc.lanes[0]), 'sessionCell');
+    assertSafe(sessionBtn(XSS), 'sessionBtn');
+    assertSafe(kindBadge(XSS), 'kindBadge');
+    assertSafe(badge(XSS), 'badge');
+    assertSafe(fmtChange('note', XSS, doc), 'fmtChange');
+    assertSafe(historyRow(doc.lanes[0], doc), 'historyRow');
+    assertSafe(historyRow({ id: 'LEGACY' }, doc), 'historyRow legacy');
+    assertSafe(laneTableRows(doc, true, 'batch1', new Set(['batch1:A'])), 'laneTableRows open');
+    assertSafe(laneSummaryCell({ kind: 'team', _doc: doc }), 'laneSummaryCell team');
+    assertSafe(laneSummaryCell({ kind: 'agent', _doc: doc }), 'laneSummaryCell agent');
+    assertSafe(renderDecisions(doc.decisions), 'renderDecisions');
+    assertSafe(renderNotes(doc.notes), 'renderNotes');
+
+    const conflictBatch = { batch: XSS, kind: XSS };
+    assertSafe(
+      renderAlerts([[XSS, [conflictBatch, conflictBatch]]], new Set([XSS]), new Map([[XSS, [conflictBatch, conflictBatch]]])),
+      'renderAlerts',
+    );
+  });
+});

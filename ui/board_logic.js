@@ -1,0 +1,497 @@
+export const LBL = {
+  q: 'queued',
+  b: 'briefing',
+  w: 'brief-ready',
+  r: 'implementing',
+  v: 'revising',
+  d: 'done',
+  x: 'failed',
+  e: 'merged',
+};
+
+export const STATE_ORDER = ['b', 'w', 'r', 'v', 'q', 'x', 'd', 'e'];
+export const STALE_MS = 12 * 3600 * 1000;
+export const STUCK_LANE_MS = 15 * 60 * 1000;
+export const HEARTBEAT_WARN_SEC = 300;
+export const UPDATE_STALE_MS = 300000;
+export const TERMINAL_STATES = new Set(['d', 'e', 'x']);
+
+export function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+  }[c]));
+}
+
+export function enc(p) {
+  return String(p).split('/').map(encodeURIComponent).join('/');
+}
+
+export function briefRel(p) {
+  if (p == null) return '';
+  const s = String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!s || s.split('/').some(x => x === '..')) return '';
+  const m = s.match(/(?:^|\/)prompts\/(.+)$/);
+  const raw = m ? m[1] : (s.startsWith('/') ? s.split('/').pop() : s);
+  const parts = raw.split('/').filter(Boolean);
+  if (!parts.length || parts.some(x => x === '.' || x === '..')) return '';
+  return parts.join('/');
+}
+
+export function worktreeRel(w) {
+  if (!w) return '';
+  const norm = String(w).replace(/\\/g, '/').replace(/^\.\//, '');
+  const m = norm.match(/(?:^|\/)\.worktrees\/(.+)$/);
+  if (!m) return '';
+  const parts = m[1].replace(/\/$/, '').split('/').filter(Boolean);
+  if (!parts.length || parts.some(x => x === '.' || x === '..')) return '';
+  return parts.join('/');
+}
+
+export function ago(ts, now = Date.now()) {
+  if (!ts) return '';
+  const m = Math.round((now - ts) / 60000);
+  if (m < 1) return 'now';
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60), rm = m % 60;
+  if (h < 24) return h + 'h' + (rm ? ' ' + rm + 'm' : '') + ' ago';
+  return Math.floor(h / 24) + 'd ago';
+}
+
+export function fmtDur(ms) {
+  if (!ms || ms < 1000) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return '+' + s + 's';
+  const m = Math.floor(s / 60), rs = s % 60;
+  if (m < 60) return '+' + m + 'm' + (rs ? ' ' + rs + 's' : '');
+  const h = Math.floor(m / 60), rm = m % 60;
+  return '+' + h + 'h' + (rm ? ' ' + rm + 'm' : '');
+}
+
+export function classifyAge(atMs, quiet = false, now = Date.now()) {
+  const minutes = Math.round((now - Number(atMs || 0)) / 60000);
+  return {
+    minutes,
+    text: minutes < 1 ? '' : minutes + 'm',
+    warn: minutes >= (STUCK_LANE_MS / 60000) && !quiet,
+  };
+}
+
+export function classifyHeartbeat(hbMs, now = Date.now()) {
+  const seconds = Math.max(0, Math.round((now - Number(hbMs || 0)) / 1000));
+  return {
+    seconds,
+    text: seconds < 60 ? (seconds + 's') : (Math.round(seconds / 60) + 'm'),
+    warn: seconds >= HEARTBEAT_WARN_SEC,
+  };
+}
+
+export function isUpdateStale(ts, live, now = Date.now()) {
+  return Boolean(live && ts && (now - ts) > UPDATE_STALE_MS);
+}
+
+export function isLiveBatch(b, detailDoc, now = Date.now()) {
+  if (!b) return false;
+  const doc = detailDoc !== undefined ? detailDoc : b._doc;
+  const done = doc ? Boolean(doc.done) : Boolean(b.done);
+  if (done) return false;
+  const ts = (doc && doc.ts) || b.ts || 0;
+  return (now - ts) < STALE_MS;
+}
+
+export function countStuckLanes(doc, now = Date.now()) {
+  if (!doc || !Array.isArray(doc.lanes)) return 0;
+  return doc.lanes.filter(l => {
+    const quiet = TERMINAL_STATES.has(l.state);
+    return !quiet && l.at && (now - l.at) >= STUCK_LANE_MS;
+  }).length;
+}
+
+export function fmtTok(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return (v / 1e6).toFixed(v >= 10e6 ? 1 : 2).replace(/\.0+$/, '') + 'M';
+  if (v >= 1e3) return (v / 1e3).toFixed(v >= 100e3 ? 0 : 1).replace(/\.0$/, '') + 'k';
+  return String(v);
+}
+
+export function sumUsage(doc, laneId) {
+  const u = doc && doc.usage;
+  if (!u || typeof u !== 'object') return null;
+  let tin = 0, tout = 0, tcache = 0, treas = 0, count = 0;
+  let peak = 0, drops = 0, cold = 0, steps = 0, hasPeak = false, hasMetrics = false;
+  Object.entries(u).forEach(([, rec]) => {
+    if (!rec || typeof rec !== 'object') return;
+    if (laneId !== undefined && rec.lane !== laneId) return;
+    tin += Number(rec.in) || 0;
+    tout += Number(rec.out) || 0;
+    tcache += Number(rec.cache) || 0;
+    treas += Number(rec.reasoning) || 0;
+    if (rec.peak_ctx != null) { peak = Math.max(peak, Number(rec.peak_ctx) || 0); hasPeak = true; hasMetrics = true; }
+    if (rec.cache_drops != null) { drops += Number(rec.cache_drops) || 0; hasMetrics = true; }
+    if (rec.cold_in != null) { cold += Number(rec.cold_in) || 0; hasMetrics = true; }
+    if (rec.steps != null) { steps += Number(rec.steps) || 0; hasMetrics = true; }
+    count++;
+  });
+  if (!count || (tin === 0 && tout === 0 && tcache === 0 && treas === 0)) return null;
+  const cachePct = (tin + tcache) > 0 ? 100 * tcache / (tin + tcache) : null;
+  return {
+    in: tin,
+    out: tout,
+    cache: tcache,
+    reasoning: treas,
+    sessions: count,
+    peak_ctx: hasPeak ? peak : 0,
+    cache_drops: drops,
+    cold_in: cold,
+    steps: steps,
+    metrics: hasMetrics,
+    cachePct: cachePct,
+  };
+}
+
+export function cachePctOf(tok) {
+  if (!tok) return null;
+  if (tok.cachePct != null) return tok.cachePct;
+  const denom = (Number(tok.in) || 0) + (Number(tok.cache) || 0);
+  return denom > 0 ? 100 * (Number(tok.cache) || 0) / denom : null;
+}
+
+export function hasCacheMetrics(tok) {
+  if (!tok) return false;
+  if (typeof tok.metrics === 'boolean') return tok.metrics;
+  return tok.peak_ctx != null || tok.cache_drops != null || tok.cold_in != null || tok.steps != null;
+}
+
+export function shouldWarnCache(tok) {
+  if (!tok) return false;
+  const cp = cachePctOf(tok);
+  return (Number(tok.cache_drops) || 0) > 0 || (hasCacheMetrics(tok) && cp != null && cp < 90);
+}
+
+export function tokTitle(tok, extra) {
+  if (!tok) return '';
+  const parts = [`in: ${(Number(tok.in) || 0).toLocaleString()}`, `out: ${(Number(tok.out) || 0).toLocaleString()}`];
+  if (tok.cache) parts.push(`cache read: ${(Number(tok.cache) || 0).toLocaleString()}`);
+  const cp = cachePctOf(tok);
+  if (cp != null) parts.push(`cache hit ${cp.toFixed(1)}%`);
+  if (tok.peak_ctx) parts.push(`peak ctx ${fmtTok(tok.peak_ctx)}`);
+  if (tok.cache_drops) parts.push(`cache drops ${tok.cache_drops}${tok.cold_in ? ` (+${fmtTok(tok.cold_in)} cold)` : ''}`);
+  if (tok.steps) parts.push(`steps ${tok.steps}`);
+  if (tok.reasoning) parts.push(`reasoning: ${(Number(tok.reasoning) || 0).toLocaleString()}`);
+  if (tok.sessions > 1) parts.push(`${tok.sessions} sessions`);
+  if (extra) parts.push(extra);
+  return parts.join(' · ');
+}
+
+export function aggregateActiveTokens(activeBatches) {
+  const activeTok = {
+    in: 0,
+    out: 0,
+    cache: 0,
+    reasoning: 0,
+    peak_ctx: 0,
+    cache_drops: 0,
+    cold_in: 0,
+    steps: 0,
+    metrics: false,
+  };
+  (activeBatches || []).forEach(b => {
+    const t = b && b.tokens;
+    if (!t) return;
+    activeTok.in += Number(t.in) || 0;
+    activeTok.out += Number(t.out) || 0;
+    activeTok.cache += Number(t.cache) || 0;
+    activeTok.reasoning += Number(t.reasoning) || 0;
+    if (hasCacheMetrics(t)) {
+      activeTok.metrics = true;
+      if (t.peak_ctx != null) activeTok.peak_ctx = Math.max(activeTok.peak_ctx, Number(t.peak_ctx) || 0);
+      if (t.cache_drops != null) activeTok.cache_drops += Number(t.cache_drops) || 0;
+      if (t.cold_in != null) activeTok.cold_in += Number(t.cold_in) || 0;
+      if (t.steps != null) activeTok.steps += Number(t.steps) || 0;
+    }
+  });
+  return activeTok;
+}
+
+export function normalizeRepos(doc) {
+  if (!doc) return {};
+  if (doc.repos && Object.keys(doc.repos).length) return doc.repos;
+  if (doc.repo) return { [doc.repo]: doc.base || '' };
+  return {};
+}
+
+export function effectiveBatch(b, detailDoc) {
+  if (!detailDoc) return { ...b, kind: b.kind || 'team' };
+  const lanes = detailDoc.lanes || [];
+  const states = {};
+  lanes.forEach(l => { states[l.state] = (states[l.state] || 0) + 1; });
+  const repos = normalizeRepos(detailDoc);
+  return {
+    ...b,
+    kind: detailDoc.kind || b.kind || 'team',
+    title: detailDoc.title || b.title || '',
+    done: Boolean(detailDoc.done),
+    ts: detailDoc.ts || b.ts || 0,
+    updated: detailDoc.updated || b.updated || '',
+    repos,
+    lane_count: lanes.length,
+    states,
+    note: lanes.length === 1 ? (lanes[0].note || '') : (b.note || ''),
+    evidence: lanes.length === 1 ? (lanes[0].evidence || '') : (b.evidence || ''),
+    tokens: sumUsage(detailDoc) || b.tokens || null,
+    _doc: detailDoc,
+  };
+}
+
+function lookupDetail(detailMap, batchId) {
+  if (!detailMap) return undefined;
+  const entry = detailMap instanceof Map ? detailMap.get(batchId) : detailMap[batchId];
+  if (!entry) return undefined;
+  return entry.doc !== undefined ? entry.doc : entry;
+}
+
+export function partitionBatches(rawBatches, detailMap, now = Date.now()) {
+  const batches = (rawBatches || []).map(b => effectiveBatch(b, lookupDetail(detailMap, b.batch)));
+  const active = [], stale = [], done = [];
+  batches.forEach(b => {
+    if (b.done) done.push(b);
+    else if (isLiveBatch(b, b._doc, now)) active.push(b);
+    else stale.push(b);
+  });
+  return { batches, active, stale, done };
+}
+
+export function deriveMonitorSummary(activeBatches) {
+  const repoOwners = new Map();
+  const itemOwners = new Map();
+  const totals = { b: 0, w: 0, r: 0, v: 0, q: 0, d: 0, x: 0, e: 0 };
+  const kindCounts = { team: 0, ship: 0, agent: 0 };
+  const list = activeBatches || [];
+  const activeTok = aggregateActiveTokens(list);
+  list.forEach(b => {
+    const k = b.kind || 'team';
+    if (k in kindCounts) kindCounts[k]++;
+    Object.keys(b.repos || {}).forEach(r => {
+      if (!repoOwners.has(r)) repoOwners.set(r, []);
+      repoOwners.get(r).push(b);
+    });
+    (b.items || []).forEach(it => {
+      if (!itemOwners.has(it)) itemOwners.set(it, []);
+      itemOwners.get(it).push(b);
+    });
+    Object.entries(b.states || {}).forEach(([sk, v]) => {
+      if (sk in totals) totals[sk] += v;
+    });
+  });
+  const sharedRepos = new Set(
+    [...repoOwners.entries()].filter(([, bs]) => bs.length > 1).map(([r]) => r)
+  );
+  const dupItems = [...itemOwners.entries()].filter(([, bs]) => bs.length > 1);
+  return { repoOwners, itemOwners, sharedRepos, dupItems, totals, kindCounts, activeTok };
+}
+
+export function filterBatchesByKind(list, kindFilter) {
+  const arr = list || [];
+  if (!kindFilter || kindFilter === 'all') return arr.slice();
+  return arr.filter(b => (b.kind || 'team') === kindFilter);
+}
+
+export function kindBadge(k) {
+  const kk = k || 'team';
+  return `<span class="kind k-${esc(kk)}">${esc(kk)}</span>`;
+}
+
+export function badge(st) {
+  return `<span class="b s-${esc(st)}">${esc(LBL[st] || st)}</span>`;
+}
+
+export function stateCell(l, s) {
+  const at = l.at || (s && s.ts) || 0;
+  const quiet = TERMINAL_STATES.has(l.state);
+  const hb = l.heartbeat_at || 0;
+  const actHtml = (!quiet && l.activity)
+    ? `<div class="act" title="${esc(l.activity)}">▸ ${esc(l.activity)}${hb ? `<span class="hb" data-hb="${esc(hb)}"></span>` : ''}</div>`
+    : '';
+  return `<span class="b s-${esc(l.state)}">${esc(LBL[l.state] || l.state)}</span>` +
+    `<span class="age" data-at="${esc(at)}" data-quiet="${quiet ? 1 : 0}"></span>` + actHtml;
+}
+
+export function briefCell(l) {
+  if (!l || !l.brief) return '—';
+  if (l.brief === 'direct') return '<span class="dim">direct</span>';
+  const rel = briefRel(l.brief);
+  const name = (rel || String(l.brief)).split('/').pop();
+  if (!rel) return `<span class="brief" title="${esc(l.brief)}">${esc(name.replace(/\.md$/, ''))}</span>`;
+  return `<a class="brief" href="/brief.html?f=${encodeURIComponent(rel)}" target="_blank" rel="noopener" title="${esc(l.brief)}">${esc(name.replace(/\.md$/, ''))}</a>`;
+}
+
+export function itemsCell(l, s, multi) {
+  const showRepo = l.repo && (multi || l.repo !== (s && s.repo));
+  return (showRepo ? `<span class="repo-tag">${esc(l.repo)}</span>` : '') + esc(l.items);
+}
+
+export function wtCell(l) {
+  if (!l || !l.worktree) return '—';
+  const w = String(l.worktree).replace(/\\/g, '/').replace(/^\.\//, '');
+  const rel = worktreeRel(l.worktree);
+  const label = w.replace(/\/$/, '').split('/').pop();
+  if (!rel) return `<span class="wt" title="${esc(l.worktree)}">${esc(label)}</span>`;
+  return `<a class="wt" href="/worktrees/${enc(rel)}/" target="_blank" rel="noopener" title="${esc(l.worktree)}">${esc(label)}</a>`;
+}
+
+export function sessionBtn(sid) {
+  if (!sid) return '—';
+  return `<button class="copy" data-copy="${esc(sid)}" title="copy ${esc(sid)}">${esc(String(sid).slice(0, 12))}…</button>`;
+}
+
+export function sessionCell(l) {
+  return sessionBtn(l && l.session);
+}
+
+export function tokensCell(tok, extra) {
+  if (!tok) return '<span class="dim">—</span>';
+  const warn = shouldWarnCache(tok);
+  const mark = warn ? '<span class="tok-warn">⚠</span>' : '';
+  return `<span class="tok" title="${esc(tokTitle(tok, extra))}">${mark}<span class="tok-in">${esc(fmtTok(tok.in))}</span><span class="tok-sep">/</span><span class="tok-out">${esc(fmtTok(tok.out))}</span></span>`;
+}
+
+export function fmtChange(k, v, doc) {
+  if (v === '') return `<span class="hist-kv"><span class="hist-k">${esc(k)}</span><span class="dim">(cleared)</span></span>`;
+  let val;
+  if (k === 'brief') val = briefCell({ brief: v });
+  else if (k === 'worktree') val = wtCell({ worktree: v });
+  else if (k === 'session') {
+    const u = doc && doc.usage && doc.usage[v];
+    const uHtml = u ? `<span class="tok-chip" title="${esc(tokTitle(u))}">(${esc(fmtTok(u.in))}/${esc(fmtTok(u.out))})</span>` : '';
+    val = sessionBtn(v) + uHtml;
+  } else {
+    val = esc(v);
+  }
+  return `<span class="hist-kv"><span class="hist-k">${esc(k)}</span>${val}</span>`;
+}
+
+export function historyRow(l, s) {
+  const hist = Array.isArray(l.history) ? l.history : [];
+  let body;
+  if (hist.length) {
+    let prevAt = 0;
+    const items = hist.map((ev, idx) => {
+      const dur = idx > 0 && ev.at && prevAt ? fmtDur(ev.at - prevAt) : '';
+      if (ev.at) prevAt = ev.at;
+      const t = ev.t || (ev.at ? new Date(ev.at).toTimeString().slice(0, 8) : '—');
+      let main = '';
+      if (ev.kind === 'init') {
+        main = `${badge(ev.state || 'q')} <span class="dim">lane created</span>`;
+      } else if (ev.kind === 'decision') {
+        main = `<span class="b s-dec">decision</span> <span>${esc(ev.text || '')}</span>`;
+      } else if (ev.kind === 'pulse') {
+        main = `<span class="b s-pulse">pulse</span> <span class="dim">${esc(ev.text || '')}</span>`;
+      } else if (ev.from) {
+        main = `${badge(ev.from)} <span class="dim">→</span> ${badge(ev.state)}`;
+      } else {
+        main = `${badge(ev.state)} <span class="dim">updated</span>`;
+      }
+      const ch = ev.changes && typeof ev.changes === 'object'
+        ? Object.entries(ev.changes).map(([k, v]) => fmtChange(k, v, s)).join('')
+        : '';
+      return `<li class="hist-item"><span class="hist-t">${esc(t)}</span>` +
+        `<span class="hist-dur">${esc(dur)}</span>${main}` +
+        (ch ? `<span class="hist-changes">${ch}</span>` : '') + `</li>`;
+    }).join('');
+    body = `<div class="hist-hdr">Event history (${hist.length})</div><ul class="hist-list">${items}</ul>`;
+  } else {
+    const decs = ((s && s.decisions) || []).filter(x => x.lane === l.id);
+    const items = decs.map(x => `<li class="hist-item"><span class="hist-t">${esc(x.t || '—')}</span>` +
+      `<span class="hist-dur"></span><span class="b s-dec">decision</span> <span>${esc(x.text || '')}</span></li>`).join('');
+    body = `<div class="hist-hdr">Event history</div>` +
+      (items ? `<ul class="hist-list">${items}</ul>` : '') +
+      `<div class="dim" style="font-size:12px${items ? ';margin-top:6px' : ''}">No event history recorded for this lane (legacy batch).</div>`;
+  }
+  return `<tr class="hist-row" data-hist="${esc(l.id)}"><td colspan="10"><div class="hist-box">${body}</div></td></tr>`;
+}
+
+export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
+  const lanes = (s && s.lanes) || [];
+  return lanes.map(l => {
+    const key = batchKey ? batchKey + ':' + l.id : l.id;
+    const isOpen = openLanes.has(key);
+    const ltok = sumUsage(s, l.id);
+    return `<tr class="lane-row${isOpen ? ' open' : ''}" data-lane-key="${esc(key)}" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
+<td class="id"><span class="chev">${isOpen ? '▾' : '▸'}</span>${esc(l.id)}</td>
+<td class="items">${itemsCell(l, s, multiRepo)}</td>
+<td>${stateCell(l, s)}</td>
+<td>${briefCell(l)}</td>
+<td class="branch">${esc(l.branch || '—')}</td>
+<td>${wtCell(l)}</td>
+<td class="ev">${esc(l.evidence || '—')}</td>
+<td class="note">${esc(l.note || '')}</td>
+<td>${tokensCell(ltok)}</td>
+<td>${sessionCell(l)}</td>
+</tr>` + (isOpen ? historyRow(l, s) : '');
+  }).join('') || '<tr><td colspan="10" class="dim">no lanes</td></tr>';
+}
+
+export function laneSummaryCell(b) {
+  if (b.kind === 'agent') {
+    const lane = b._doc && b._doc.lanes && b._doc.lanes[0];
+    const st = lane ? lane.state : (Object.keys(b.states || {})[0] || 'r');
+    const note = lane ? (lane.note || lane.evidence || '') : (b.note || b.evidence || '');
+    return `<div class="chips" style="align-items:center">${badge(st)}` +
+      (note ? `<span class="agent-note" title="${esc(note)}">${esc(note)}</span>` : '') + '</div>';
+  }
+  if (b._doc && Array.isArray(b._doc.lanes)) {
+    return '<div class="chips">' + b._doc.lanes.map(l =>
+      `<span class="chip s-${esc(l.state)}" title="${esc(l.id + ': ' + l.items + ' (' + (LBL[l.state] || l.state) + (l.activity ? ' · ' + l.activity : '') + ')')}">${esc(l.id)}:${esc(l.state)}</span>`
+    ).join('') + '</div>';
+  }
+  const st = b.states || {};
+  const parts = STATE_ORDER.filter(k => st[k]).map(k =>
+    `<span class="chip s-${esc(k)}" title="${esc(LBL[k] || k)}">${esc(st[k])} ${esc(LBL[k] || k)}</span>`
+  );
+  return parts.length ? '<div class="chips">' + parts.join('') + '</div>' : '<span class="dim">—</span>';
+}
+
+export function statusBadges(b, live, now = Date.now()) {
+  let html = b.done
+    ? '<span class="b s-done">done</span>'
+    : live
+      ? '<span class="b s-active">active</span>'
+      : '<span class="b s-stale" title="open >12h; close with: board --batch ' + esc(b.batch) + ' --done">stale</span>';
+  const failCnt = (b.states && b.states.x) || 0;
+  if (failCnt) html += `<span class="warn-pill">${esc(failCnt)} failed</span>`;
+  if (live && b._doc && Array.isArray(b._doc.lanes)) {
+    const stuck = countStuckLanes(b._doc, now);
+    if (stuck) html += `<span class="warn-pill">${stuck} stuck ≥15m</span>`;
+  }
+  return html;
+}
+
+export function renderAlerts(dupItems, sharedRepos, repoOwners) {
+  const alertHtml = [];
+  if (dupItems && dupItems.length) {
+    alertHtml.push('<div class="alert err"><b>ITEM CONFLICT:</b> ' +
+      dupItems.map(([it, bs]) => `${esc(it)} claimed by ${bs.map(b => `[${esc(b.kind || 'team')}] ${esc(b.batch)}`).join(', ')}`).join(' · ') + '</div>');
+  }
+  if (sharedRepos && sharedRepos.size) {
+    alertHtml.push('<div class="alert warn"><b>SHARED REPO:</b> ' +
+      [...sharedRepos].map(r => `${esc(r)} active in ${(repoOwners.get(r) || []).map(b => `[${esc(b.kind || 'team')}] ${esc(b.batch)}`).join(', ')}`).join(' · ') +
+      ' — keep files disjoint &amp; verify base HEAD before merging/committing</div>');
+  }
+  return alertHtml.join('');
+}
+
+export function renderDecisions(decisions) {
+  const d = decisions || [];
+  return d.length
+    ? d.map(x => `<li><span class="t">${esc(x.t)}</span>${x.lane ? '<b>' + esc(x.lane) + '</b> · ' : ''}${esc(x.text)}</li>`).join('')
+    : '<li class="dim">none recorded</li>';
+}
+
+export function renderNotes(notes) {
+  const n = notes || [];
+  return n.length
+    ? n.map(x => `<li>${esc(x.text)}</li>`).join('')
+    : '<li class="dim">none recorded</li>';
+}

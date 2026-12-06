@@ -1,6 +1,8 @@
-"""CLI subcommands: init, register, agent, project, use, index, check, and show."""
+"""CLI subcommands: init, register, agent, project, use, index, gc, check, and show."""
+import gzip
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -35,6 +37,7 @@ AGENT_UPDATE_USAGE = (
     '[--title T] [--repo R] [--base S] [--branch BR] [--worktree P] '
     '[--lane L] [--allow-overlap]'
 )
+GC_USAGE = '[--older-than DAYS] [--dry-run]'
 
 
 def _parse_flags(args, allowed, command, usage, boolean_flags=(), defaults=None):
@@ -354,6 +357,46 @@ def cmd_index(_a):
     state.lock()
     payload = state.rebuild_index()
     print(f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}")
+
+
+def cmd_gc(a):
+    opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, boolean_flags=("dry_run",),
+                        defaults={"older_than": "7", "dry_run": False})
+    try: days = float(opts["older_than"])
+    except ValueError: days = 0
+    if not days > 0: state.die(f"--older-than must be positive days, got {opts['older_than']!r}")
+    state.lock()
+    now_ms = int(time.time() * 1000)
+    owned = set(state.bindings().values())
+    cands = sorted((name, doc) for name, doc in state.iter_batches()
+                   if doc.get("done") and name not in owned and not state.is_live_batch(doc, now_ms)
+                   and now_ms - (doc.get("ts") or 0) > days * 86400 * 1000)
+    if opts["dry_run"]:
+        for name, doc in cands:
+            print(f"would archive {name} (done, {(now_ms - (doc.get('ts') or 0)) / 86400000:.1f}d)")
+        drop = sorted(sid for sid, b in state.bindings().items() if b in dict(cands))
+        if drop: print(f"would prune session bindings: {', '.join(drop)}")
+        cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
+        if cur in dict(cands): print(f"would clear current ({cur})")
+        print(f"{len(cands)} batch(es) would be archived; nothing written")
+        return
+    archived, adir = [], state.ROOT / "archive"
+    for name, _doc in cands:
+        adir.mkdir(exist_ok=True)
+        gz = adir / f"{name}.json.gz"
+        with gzip.open(gz, "wb") as fh:
+            fh.write(state.status_path(name).read_bytes())
+        if not gz.is_file(): state.die(f"failed to archive {name}")
+        shutil.rmtree(state.ROOT / name)
+        archived.append(name)
+    sess = state.bindings()
+    pruned = {sid: b for sid, b in sess.items() if b not in archived}
+    if len(pruned) != len(sess): state.save(state.SESS, pruned)
+    cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
+    if cur in archived:
+        state.CUR.unlink()
+    state.rebuild_index()
+    print(f"archived {len(archived)} batch(es) -> {adir}" if archived else "nothing to archive")
 
 
 def cmd_check(a):

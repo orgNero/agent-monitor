@@ -8,6 +8,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board stop                                   # stop the board server
   board check [--items "..."] [--repo R]       # check active runs & overlaps
   board index                                  # rebuild batches.json index
+  board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
   board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--allow-overlap]
   board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
@@ -67,6 +68,8 @@ def main(argv=None):
         return commands.cmd_check(argv[1:])
     if argv[0] == "index":
         return commands.cmd_index(argv[1:])
+    if argv[0] == "gc":
+        return commands.cmd_gc(argv[1:])
     if argv[0] == "project":
         return commands.cmd_project(argv[1:])
     if "--batch" in argv:

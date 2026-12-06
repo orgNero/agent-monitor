@@ -18,6 +18,7 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Per-Lane Event History:** clicking any lane row (in either view) expands an inline chronological timeline showing state transitions, step durations, past session IDs (preserving both `brief-writer` and `implementer` sessions), notes, and lane-scoped decisions.
 - **Cross-Agent Isolation Guardrails:** prevents concurrent leads, `/ship` runs, loose agents, and subagents from hijacking each other's boards, items, or base checkouts.
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
+- **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
 
 ---
 
@@ -45,6 +46,7 @@ Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime
 ├── sessions.json                 # session ID -> batch ownership map
 ├── current                       # fallback for single-batch shells
 ├── .lock                         # flock serializing concurrent writers
+├── archive/<batch-id>.json.gz   # gzipped status.json of batches retired by `board gc`
 └── <batch-id>/status.json        # per-run state + lane event history
 ```
 

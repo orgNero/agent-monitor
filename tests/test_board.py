@@ -1,4 +1,5 @@
 import ast
+import gzip
 import json
 import os
 import pathlib
@@ -306,6 +307,105 @@ class AgentBoardTest(unittest.TestCase):
             "--items", "TD-007", "--id", "ship-stale-ok", sid="ses_s", expect=0,
         )
         self.assertIn("stale open run", r.stderr)
+
+    def _gc_fixture(self):
+        """Mixed batches: done-old, stale-open, live, done-old-but-session-owned."""
+        old_ms = int(time.time() * 1000) - 10 * 24 * 3600 * 1000
+        now_ms = int(time.time() * 1000)
+
+        def batch(name, done, ts, **extra):
+            doc = {
+                "batch": name, "repo": "demo-repo", "base": "main@000",
+                "done": done, "ts": ts, "updated": "12:00",
+                "lanes": [{"id": "A", "items": "TD-001", "state": "v"}],
+            }
+            doc.update(extra)
+            (self.state / name).mkdir()
+            (self.state / name / "status.json").write_text(json.dumps(doc))
+
+        batch("20261201-1200", True, old_ms, decision="shipped lane A", evidence="deadbeef")
+        batch("20261201-1210", False, old_ms)
+        batch("20261205-0900", False, now_ms)
+        batch("20261128-0800", True, old_ms)
+        (self.state / "sessions.json").write_text(json.dumps({"ses_owner": "20261128-0800"}))
+        (self.state / ".lock").touch()
+
+    def _gc_snapshot(self):
+        snap = {}
+        for p in sorted(self.state.rglob("*")):
+            rel = str(p.relative_to(self.state))
+            if p.is_symlink():
+                snap[rel] = ("link", os.readlink(p))
+            elif p.is_dir():
+                snap[rel] = ("dir",)
+            else:
+                snap[rel] = ("file", p.read_bytes())
+        return snap
+
+    def test_gc_dry_run_writes_nothing(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--dry-run", "--older-than", "7", expect=0)
+        self.assertIn("would archive 20261201-1200 (done,", r.stdout)
+        self.assertNotIn("20261128-0800", r.stdout)  # session-owned: never archived
+        self.assertIn("1 batch(es) would be archived; nothing written", r.stdout)
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_gc_archives_done_old_batches_only(self):
+        self._gc_fixture()
+        doc_old = json.loads((self.state / "20261201-1200" / "status.json").read_text())
+        # Case A: current names the archived batch -> cleared
+        (self.state / "current").write_text("20261201-1200")
+        r = self.run_board("gc", "--older-than", "7", expect=0)
+        self.assertIn("archived 1 batch(es)", r.stdout)
+        self.assertFalse((self.state / "20261201-1200").exists())
+        gz = self.state / "archive" / "20261201-1200.json.gz"
+        self.assertTrue(gz.is_file())
+        with gzip.open(gz, "rb") as fh:
+            archived = json.loads(fh.read().decode("utf-8"))
+        self.assertEqual(archived, doc_old)
+        self.assertEqual(archived["decision"], "shipped lane A")
+        self.assertEqual(archived["evidence"], "deadbeef")
+        # stale-open, live, and session-owned batches untouched
+        for keep in ("20261201-1210", "20261205-0900", "20261128-0800"):
+            self.assertTrue((self.state / keep / "status.json").exists(), keep)
+        sess = json.loads((self.state / "sessions.json").read_text())
+        self.assertEqual(sess.get("ses_owner"), "20261128-0800")
+        # batches.json rebuilt without the archived batch
+        idx = json.loads((self.state / "batches.json").read_text())
+        names = [row["batch"] for row in idx["batches"]]
+        self.assertNotIn("20261201-1200", names)
+        self.assertIn("20261128-0800", names)
+        self.assertFalse((self.state / "current").exists())
+        # Case B: current naming a retained batch survives a later gc
+        (self.state / "current").write_text("20261128-0800")
+        r = self.run_board("gc", "--older-than", "7", expect=0)
+        self.assertIn("nothing to archive", r.stdout)
+        self.assertEqual((self.state / "current").read_text().strip(), "20261128-0800")
+
+    def test_gc_flags_fail_closed(self):
+        r = self.run_board("gc", "--olderthan", "3", expect=2)
+        self.assertIn("unknown gc flag", r.stderr)
+        r = self.run_board("gc", "--older-than", "abc", expect=2)
+        self.assertIn("--older-than", r.stderr)
+        r = self.run_board("gc", "--older-than", "0", expect=2)
+        self.assertIn("--older-than", r.stderr)
+
+    def test_archive_dir_blocked_over_http(self):
+        self._gc_fixture()
+        self.run_board("gc", "--older-than", "7", expect=0)
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "smoke test",
+            "--id", "agent-smoke", sid="ses_smoke",
+        )
+        url = self.run_board("monitor", sid="ses_smoke").stdout.strip()
+        # BLOCKED_ROOT_NAMES blocks the archive root name (single-part paths)
+        for blocked in ("archive", "archive/"):
+            try:
+                urllib.request.urlopen(url + blocked)
+                self.fail(f"expected 403 for /{blocked}")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 403, f"/{blocked} should return 403")
 
     def test_harness_agnostic_sessions_and_generic_item_ids(self):
         # Claude Code session claims generic Jira & GitHub IDs; lowercase prose like phase-1 ignored
@@ -648,6 +748,9 @@ class AgentBoardTest(unittest.TestCase):
         doc = json.loads((self.state / "agent-fail-flags" / "status.json").read_text())
         self.assertTrue(doc["done"])
         self.assertEqual(doc["lanes"][0]["state"], "x")
+
+        r = self.run_board("gc", "--older-than", "3", "--dry-run", expect=0)
+        self.assertIn("nothing written", r.stdout)
 
         self._write_project_profile()
         r = self.run_board("project", "--json", expect=0)

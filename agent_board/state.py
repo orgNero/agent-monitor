@@ -37,7 +37,7 @@ LABELS = {
 }
 TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note")
 BLOCKED_ROOT_NAMES = frozenset({
-    "board", "sessions.json", "port", "pid", "current", "briefs-root", "__pycache__",
+    "board", "sessions.json", "port", "pid", "current", "briefs-root", "archive", "__pycache__",
 })
 EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
 

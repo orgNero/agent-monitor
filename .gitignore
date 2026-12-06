@@ -5,3 +5,4 @@ __pycache__/
 *.tmp*
 .DS_Store
 AGENTS.md
+.team-status/

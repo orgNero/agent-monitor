@@ -13,7 +13,7 @@ autonomous, so you cannot ask the operator questions directly.
 
 ## Procedure
 
-1. Load the `feature-brief` skill and follow its Phase 1 → Phase 3 for the item
+1. {{LOAD_FEATURE_BRIEF_SKILL}} and follow its Phase 1 → Phase 3 for the item
    named in your prompt (`BUG-XXX`, `EX-IDEA-XXX`, `MM-IDEA-XXX`, or legacy ID
    resolved via `register_locate.py`). Always write the brief to
    `<BRIEFS_DIR>/<ID>.md`, where `<BRIEFS_DIR>` is resolved from the active
@@ -44,16 +44,15 @@ autonomous, so you cannot ask the operator questions directly.
      implementer reads only the header plus its own slice. Report all slices
      in `REPO:` as `<repo1> → <repo2>`.
    - **One-shot write & verify (never micro-trim):**
-     1. Write the full brief in one `write` call.
+     1. Write the full brief in one write call.
      2. Run the one-shot checker from the skill's own install directory
-        (`$SKILL_DIR` = the `Base directory for this skill:` path reported when
-        `feature-brief` loads):
+        ({{SKILL_DIR_BINDING}}):
         `python3 "$SKILL_DIR/scripts/brief_check.py" <brief-path>`
         Add `--wikilinks off` when the profile's `issues.adapter` is not
         `obsidian-frontmatter` (the default `error` assumes export-ready
         Obsidian notes).
      3. If it reports any `ERROR` (or a clear fixable defect), make **at most
-        one** combined `edit` pass fixing everything reported and re-run
+        one** combined edit pass fixing everything reported and re-run
         `brief_check.py` once.
      4. Never re-read your own brief after writing it, and never loop on
         `wc -c` / `grep` to shave bytes. If `brief_check.py` exits `0` with

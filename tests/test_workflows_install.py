@@ -88,6 +88,10 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.backup_dirs(), [])
         self.assertIn("WRITE commands/team.md", proc.stdout)
         self.assertIn("LINK wf", proc.stdout)
+        lead_text = (self.target / "agents" / "lead.md").read_text(encoding="utf-8")
+        self.assertIn("browser.tabs.open({url})", lead_text)
+        self.assertIn("`sessionID`", lead_text)
+        self.assertNotIn("ask_question", lead_text)
 
     def test_existing_file_and_legacy_symlink_are_backed_up(self):
         team = self.target / "commands" / "team.md"
@@ -310,6 +314,9 @@ class InstallerTest(unittest.TestCase):
         self.assertIn("subagent: false", lead_agent)
         self.assertIn("mainAgent: true", lead_agent)
         self.assertIn("ask_question", lead_agent)
+        self.assertIn("`send_message`", lead_agent)
+        self.assertNotIn("browser.tabs.open", lead_agent)
+        self.assertNotIn("sessionID", lead_agent)
         self.assertNotIn("model:", lead_agent)
 
         reviewer_agent = (self.target / "agents" / "reviewer.md").read_text(encoding="utf-8")

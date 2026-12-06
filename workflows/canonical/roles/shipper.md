@@ -37,7 +37,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 
 ## Phase 1 — Brief authoring (this session, interactive)
 
-1. Load the `feature-brief` skill and follow its Phase 1 → Phase 3 exactly,
+1. {{LOAD_FEATURE_BRIEF_SKILL}} and follow its Phase 1 → Phase 3 exactly,
    including the forensic sweep, the profile's issue lookup, ensuring the
    export-ready issue/idea note exists at
    `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md` for
@@ -52,8 +52,8 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 2. The skill's "never launch or wait on a downstream coding agent / end the turn"
    boundary is explicitly overridden by this workflow. After the brief is written
    and the pre-handoff checklist passes, continue to Phase 2 instead of ending.
-3. Ask the operator only genuine design-fork questions, using the question tool
-   with labelled options. Never ask for facts you can research yourself.
+3. Ask the operator only genuine design-fork questions with labelled options,
+   using {{ASK_FORKS}}. Never ask for facts you can research yourself.
 4. Your only writes in this phase are briefs and issue/idea notes. If
    the change is small enough to trip the skill's Scope Triage Gate, ask the
    operator whether to skip the brief and implement directly. If yes, proceed to

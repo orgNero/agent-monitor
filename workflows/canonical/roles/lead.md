@@ -68,7 +68,7 @@ below runs as `python3 "$SKILL_DIR/scripts/<name>.py"`.
 
 ## Status board — the only progress surface
 
-The operator watches the board in the app browser. Chat carries no progress:
+The operator watches the board in a browser tab. Chat carries no progress:
 no re-pasted tables, no per-child summaries, no restated decisions. Everything
 durable goes to `<BOARD_ROOT>` (resolved from the profile, outside every git repo):
 
@@ -97,15 +97,13 @@ Lifecycle:
 2. Once per batch, from the resolved workspace root:
    `$BOARD serve` → prints `http://127.0.0.1:<port>/?batch=<batch>`.
    Never pass `--restart` unless recovering a dead server (it bounces the shared
-   server for every other open team board). Immediately print that URL once in
-   chat as soon as the board is created, and also open it once with
-   `browser.tabs.open({url})` when available. Never re-open it, never reload it,
-   never call `browser.tabs.open({path})` for status. The page and the tab title
+   server for every other open team board). {{BOARD_OPEN_LIFECYCLE}} The page and the tab title
    (`A:r B:r C:d`) update themselves.
 3. When you launch a child or create a worktree, record its coordinates in the
    same call that sets the state:
    `$BOARD A=r:<item> --repo A <repo> --brief A <BRIEFS_DIR>/<item>-*.md --worktree A <worktree-path> --session A <child-session-id>`
-   (Use `--brief A direct` when Scope Triage chooses direct implementation.)
+   (Use `--brief A direct` when Scope Triage chooses direct implementation; omit
+   `--session` when the harness exposes no child session id.)
    The board links the brief (served read-only from `<BRIEFS_DIR>`) and
    the worktree (served read-only from `<WORKTREES_ROOT>`, with dotfiles/secrets and
    out-of-tree symlinks blocked); the session id is a copy-on-click button,
@@ -197,7 +195,7 @@ status, target repo(s), one-line scope, target files, and its overlap topology:
   only items that genuinely share a file/subsystem) and put remaining requested
   IDs in an explicit **`Deferred (Wave 2)`** list.
 - Whenever the command text names explicit IDs or an ID range, run the
-  deterministic coverage check **before** calling `question`:
+  deterministic coverage check **before** prompting the operator:
 
 ```bash
 python3 "$SKILL_DIR/scripts/register_locate.py" --check-partition \
@@ -206,14 +204,14 @@ python3 "$SKILL_DIR/scripts/register_locate.py" --check-partition \
   --deferred "<deferred-ids-or-empty>"
 ```
 
-Do not call `question` until `--check-partition` exits `0` (`0 missing | 0
+Do not prompt the operator until `--check-partition` exits `0` (`0 missing | 0
 duplicates/overlaps | 0 extra`). Never trust manual mental counting.
 Pass repo-sliced lanes as `ID@<repo>` (e.g. `F1=ID@<repo1>;
 F2=ID@<repo2>`): the check counts the bare ID once,
 prints `REPO_SLICED:`, and still fails on two lanes with the same slice or a
 sliced + unsliced mix. The `@repo` suffix is for `--check-partition` only.
 
-Ask the operator to select with one `question` call, `multiple: true`. Make the
+Ask the operator to select using {{ASK_MULTI}}. Make the
 first option `All proposed items` (reporting the exact `assigned N + deferred M
 = total K` count from `--check-partition` and noting topology tags + any
 deferred IDs). If the command text already names IDs or a repo, restrict to
@@ -262,10 +260,9 @@ single-repo edit; `AUD` still audits it. Wait for the selection before starting.
 3. Relay questions: if a child returns `STATUS: QUESTION`, promote any
    already-`READY` lanes into Phase 2 **first** (so they implement while the
    operator answers), then collect every pending `QUESTION` across children, ask
-   them in one `question` call (one question per fork, options as labelled
-   choices plus your recommendation), and resume each paused child with
-   `sessionID` and its answer. Never hold a `READY` lane waiting on another
-   lane's `QUESTION`.
+   them with {{ASK_FORKS}} (one question per fork, options as labelled
+   choices plus your recommendation), and {{CHILD_QA_CONTINUATION}}. Never hold
+   a `READY` lane waiting on another lane's `QUESTION`.
 4. `STATUS: QUESTION` from the Scope Triage Gate is the same relay: ask whether to
    skip the brief and implement directly. Record the choice per item. If the
    operator chooses direct implementation, keep the child's `SCOPE`,
@@ -403,7 +400,7 @@ Group successful items by repo. For each repo with at least one item:
 5. Dedicated read-only diff review (`AUD` lane): after lint and tests pass on
    `<review-path>`, add an `AUD` lane (or `AUD-<repo>` in multi-repo batches)
    and launch `reviewer` (one per repo; shard only if a single repo merges >6
-   lanes so each reviewer stays comfortably within `steps: 30`). Keep its prompt
+   lanes so each reviewer stays comfortably within its 30-step budget). Keep its prompt
    lean: pass `<review-path>`, `<pinned-sha>..HEAD`, the lane → brief path list
    (or, for direct lanes, the persisted inline spec instead of a brief path),
    and `decisions` from `status.json`. Never paste brief bodies into the
@@ -463,8 +460,8 @@ branch name, worktree path, base branch it should be merged back into, and the
 exact merge command. Finally list the worktrees left on disk and their cleanup
 commands.
 
-After printing the final report, ask **one** `question` call (`multiple: false`)
-for the closing action (omit any merge-into-base option for repos that had
+After printing the final report, ask for the closing action using {{ASK_SINGLE}}
+(omit any merge-into-base option for repos that had
 conflicts, failed gates, or did not pass `AUD`):
 - **`Merge into base & prune batch worktrees/branches`** (only when `AUD` passed)
 - **`Keep review branch & prune merged item worktrees only`**

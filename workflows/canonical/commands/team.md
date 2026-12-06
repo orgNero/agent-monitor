@@ -22,8 +22,7 @@ exit of `2` as fail-closed: stop and ask. Do not brief or implement anything
 until I have answered.
 
 Initialize the batch (`$BOARD init`) before starting the board (`$BOARD serve` —
-never `--restart` while other teams may be running), print the board URL once in
-chat immediately, open it once in the app browser if available, and put all
+never `--restart` while other teams may be running), {{BOARD_OPEN_SHORT}}, and put all
 progress there. Chat carries no progress: one line ≤15 words per child report at
 most, plus the initial board URL, forks, and the final report.
 

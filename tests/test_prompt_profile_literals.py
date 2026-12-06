@@ -11,7 +11,16 @@ WORKFLOWS = REPO_DIR / "workflows"
 if str(WORKFLOWS) not in sys.path:
     sys.path.insert(0, str(WORKFLOWS))
 
-from adapters import get_adapter, parse_command, parse_frontmatter, parse_role  # noqa: E402
+from adapters import (  # noqa: E402
+    RUNTIME_TOKEN_KEYS,
+    RuntimePrimitives,
+    fallback_primitives,
+    get_adapter,
+    parse_command,
+    parse_frontmatter,
+    parse_role,
+    render_body,
+)
 
 PROMPTS = (
     "workflows/canonical/commands/team.md",
@@ -53,6 +62,18 @@ FORBIDDEN = (
 ABSOLUTE_HOME = re.compile(r"/home/[^/\s]+/")
 LEFTOVER_TOKEN = re.compile(r"\{\{[^}]+\}\}")
 VENDOR_MODEL_RE = re.compile(r"\b(?:claude-|gpt-|gemini-|openai/|anthropic/)", re.IGNORECASE)
+FORBIDDEN_RUNTIME_LITERALS = (
+    "browser.tabs.open",
+    "sessionID",
+    "workdir",
+    "multiple: true",
+    "multiple: false",
+    "`question`",
+    "the question tool",
+    "Load the `feature-brief` skill",
+    "Base directory for this skill:",
+    "`steps: 30`",
+)
 
 
 class PromptProfileLiteralsTest(unittest.TestCase):
@@ -184,18 +205,26 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
                 self.assertNotIn("~/.config/opencode", text)
                 self.assertNotIn("$ARGUMENTS", text)
                 self.assertIsNone(VENDOR_MODEL_RE.search(text))
+                for literal in FORBIDDEN_RUNTIME_LITERALS:
+                    self.assertNotIn(
+                        literal,
+                        text,
+                        f"{rel} contains OpenCode runtime primitive literal {literal!r}",
+                    )
 
     def test_adapters_render_cleanly_with_default_targets(self):
         expected_wf = {
             "opencode": "python3 ~/.config/opencode/wf preflight",
             "antigravity": "python3 ~/.gemini/config/plugins/agent-board-workflows/wf preflight",
         }
+        rendered_by_harness: dict[str, dict[str, str]] = {}
         for harness, wf_prefix in expected_wf.items():
             adapter = get_adapter(harness)
             rendered, _symlinks = adapter.render(
                 WORKFLOWS, pathlib.Path(adapter.DEFAULT_TARGET), {}
             )
             by_rel = {item.rel.as_posix(): item.content for item in rendered}
+            rendered_by_harness[harness] = by_rel
             for rel, content in by_rel.items():
                 with self.subTest(harness=harness, rel=rel):
                     self.assertIsNone(LEFTOVER_TOKEN.search(content))
@@ -205,6 +234,89 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
             else:
                 self.assertIn(wf_prefix, by_rel["skills/team/SKILL.md"])
             self.assertIn(wf_prefix, by_rel["agents/lead.md"])
+
+        oc = rendered_by_harness["opencode"]
+        self.assertIn("browser.tabs.open({url})", oc["commands/team.md"])
+        self.assertIn("browser.tabs.open({url})", oc["agents/lead.md"])
+        self.assertIn("browser.tabs.open({path})", oc["agents/lead.md"])
+        self.assertIn("one `question` call (`multiple: true`)", oc["agents/lead.md"])
+        self.assertIn("one `question` call (`multiple: false`)", oc["agents/lead.md"])
+        self.assertIn("`sessionID`", oc["agents/lead.md"])
+        self.assertIn("the shell `workdir` parameter", oc["agents/implementer.md"])
+        self.assertIn("Load the `feature-brief` skill", oc["agents/shipper.md"])
+        self.assertIn("Load the `feature-brief` skill", oc["agents/brief-writer.md"])
+        self.assertIn("Base directory for this skill:", oc["agents/brief-writer.md"])
+
+        ag = rendered_by_harness["antigravity"]
+        self.assertIn("one `ask_question` call (`is_multi_select: true`)", ag["agents/lead.md"])
+        self.assertIn("one `ask_question` call (`is_multi_select: false`)", ag["agents/lead.md"])
+        self.assertIn("`send_message`", ag["agents/lead.md"])
+        self.assertIn("`conversationId`", ag["agents/lead.md"])
+        self.assertIn("`run_command`", ag["agents/implementer.md"])
+        self.assertIn(
+            "Read `~/.gemini/config/plugins/agent-board-workflows/skills/feature-brief/SKILL.md` via `read_file`",
+            ag["agents/shipper.md"],
+        )
+        self.assertIn(
+            "`$SKILL_DIR` = `~/.gemini/config/plugins/agent-board-workflows/skills/feature-brief`",
+            ag["agents/brief-writer.md"],
+        )
+        for rel, content in ag.items():
+            with self.subTest(antigravity_no_opencode=rel):
+                for forbidden in (
+                    "browser.tabs.open",
+                    "sessionID",
+                    "workdir",
+                    "Base directory for this skill:",
+                ):
+                    self.assertNotIn(forbidden, content)
+
+    def test_fallback_primitives_render_all_canonical_specs(self):
+        target = pathlib.Path("~/.config/minimal-harness")
+        primitives = fallback_primitives(target)
+        tokens = {
+            "WF_CMD": "python3 ~/.config/minimal-harness/wf",
+            "ARGUMENTS": "the request",
+            **primitives.to_tokens(),
+        }
+        self.assertEqual(set(primitives.to_tokens().keys()), RUNTIME_TOKEN_KEYS)
+
+        rendered: dict[str, str] = {}
+        for rel in ALL_PROMPTS:
+            _meta, body = parse_frontmatter(REPO_DIR / rel)
+            content = render_body(body, tokens)
+            rendered[rel] = content
+            with self.subTest(fallback_rel=rel):
+                self.assertIsNone(LEFTOVER_TOKEN.search(content))
+                self.assertIsNone(ABSOLUTE_HOME.search(content))
+                for forbidden in (
+                    "browser.tabs.open",
+                    "sessionID",
+                    "workdir",
+                    "ask_question",
+                    "send_message",
+                    "Base directory for this skill:",
+                ):
+                    self.assertNotIn(forbidden, content)
+
+        lead = rendered["workflows/canonical/roles/lead.md"]
+        self.assertIn("launch a fresh child for each paused item", lead)
+        self.assertIn("one concise chat message with numbered, labelled options (multi-select)", lead)
+        self.assertIn("one concise chat message with numbered, labelled options (single choice)", lead)
+        self.assertIn("Immediately print that URL once in chat as soon as the board is created", lead)
+
+        implementer = rendered["workflows/canonical/roles/implementer.md"]
+        self.assertIn("`cd <worktree> && ...` or `git -C <worktree>`", implementer)
+
+        brief_writer = rendered["workflows/canonical/roles/brief-writer.md"]
+        self.assertIn("Read `~/.config/minimal-harness/skills/feature-brief/SKILL.md`", brief_writer)
+        self.assertIn("`$SKILL_DIR` = `~/.config/minimal-harness/skills/feature-brief`", brief_writer)
+
+    def test_runtime_primitives_reject_empty_bindings(self):
+        base = fallback_primitives(pathlib.Path("~/.config/minimal-harness"))
+        broken = RuntimePrimitives(**{**base.__dict__, "ask_single": "   "})
+        with self.assertRaises(ValueError):
+            broken.to_tokens()
 
 
 if __name__ == "__main__":

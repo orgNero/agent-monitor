@@ -23,6 +23,81 @@ ROLE_ALLOWED_KEYS = ROLE_REQUIRED_KEYS | frozenset({"max_steps", "allowed_subage
 COMMAND_REQUIRED_KEYS = frozenset({"name", "description", "entrypoint_role"})
 COMMAND_ALLOWED_KEYS = COMMAND_REQUIRED_KEYS
 
+RUNTIME_TOKEN_KEYS = frozenset(
+    {
+        "BOARD_OPEN_SHORT",
+        "BOARD_OPEN_LIFECYCLE",
+        "ASK_MULTI",
+        "ASK_SINGLE",
+        "ASK_FORKS",
+        "CHILD_QA_CONTINUATION",
+        "WORKTREE_SCOPING",
+        "LOAD_FEATURE_BRIEF_SKILL",
+        "SKILL_DIR_BINDING",
+    }
+)
+
+
+@dataclass(frozen=True)
+class RuntimePrimitives:
+    """Compile-time harness bindings for abstract workflow runtime primitives."""
+
+    board_open_short: str
+    board_open_lifecycle: str
+    ask_multi: str
+    ask_single: str
+    ask_forks: str
+    child_qa_continuation: str
+    worktree_scoping: str
+    load_feature_brief_skill: str
+    skill_dir_binding: str
+
+    def to_tokens(self) -> dict[str, str]:
+        """Return template tokens, failing closed on any empty binding."""
+        tokens = {
+            "BOARD_OPEN_SHORT": self.board_open_short,
+            "BOARD_OPEN_LIFECYCLE": self.board_open_lifecycle,
+            "ASK_MULTI": self.ask_multi,
+            "ASK_SINGLE": self.ask_single,
+            "ASK_FORKS": self.ask_forks,
+            "CHILD_QA_CONTINUATION": self.child_qa_continuation,
+            "WORKTREE_SCOPING": self.worktree_scoping,
+            "LOAD_FEATURE_BRIEF_SKILL": self.load_feature_brief_skill,
+            "SKILL_DIR_BINDING": self.skill_dir_binding,
+        }
+        empty = [key for key, val in tokens.items() if not val.strip()]
+        if empty:
+            raise ValueError(f"Empty runtime primitive bindings: {sorted(empty)}")
+        return tokens
+
+
+def fallback_primitives(target: Path) -> RuntimePrimitives:
+    """Return portable bindings for a harness without browser tabs, session resume, or picker."""
+    skill_root = f"{display_target(target)}/skills/feature-brief"
+    return RuntimePrimitives(
+        board_open_short="print the board URL once in chat immediately",
+        board_open_lifecycle=(
+            "Immediately print that URL once in chat as soon as the board is created "
+            "so the operator can open it."
+        ),
+        ask_multi=(
+            "one concise chat message with numbered, labelled options (multi-select) "
+            "and wait for their reply"
+        ),
+        ask_single=(
+            "one concise chat message with numbered, labelled options (single choice) "
+            "and wait for their reply"
+        ),
+        ask_forks="a concise chat message and wait for their reply",
+        child_qa_continuation=(
+            "launch a fresh child for each paused item with its prior "
+            "`STATUS: QUESTION` report and the operator's answer"
+        ),
+        worktree_scoping="`cd <worktree> && ...` or `git -C <worktree>`",
+        load_feature_brief_skill=f"Read `{skill_root}/SKILL.md`",
+        skill_dir_binding=f"`$SKILL_DIR` = `{skill_root}`",
+    )
+
 
 @dataclass(frozen=True)
 class RenderedFile:

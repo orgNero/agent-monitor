@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import (
     RenderedFile,
+    RuntimePrimitives,
     SymlinkEntry,
     display_target,
     format_markdown,
@@ -48,6 +49,29 @@ def _tools_for_role(meta: dict[str, str]) -> list[str]:
     return tools
 
 
+def runtime_primitives(target: Path) -> RuntimePrimitives:
+    """Return Antigravity-native bindings for workflow runtime primitives."""
+    skill_root = f"{display_target(target)}/skills/feature-brief"
+    return RuntimePrimitives(
+        board_open_short="print the board URL once in chat immediately",
+        board_open_lifecycle=(
+            "Immediately print that URL once in chat as soon as the board is created "
+            "so the operator can open it; never invoke a browser tool to open or "
+            "reload status pages."
+        ),
+        ask_multi="one `ask_question` call (`is_multi_select: true`)",
+        ask_single="one `ask_question` call (`is_multi_select: false`)",
+        ask_forks="one `ask_question` call",
+        child_qa_continuation=(
+            "continue each paused child via `send_message` using its `conversationId` "
+            "and the operator's answer"
+        ),
+        worktree_scoping="`cd <worktree> && ...` in `run_command` or `git -C <worktree>`",
+        load_feature_brief_skill=f"Read `{skill_root}/SKILL.md` via `read_file`",
+        skill_dir_binding=f"`$SKILL_DIR` = `{skill_root}`",
+    )
+
+
 def render(
     workflows_dir: Path,
     target: Path,
@@ -57,6 +81,7 @@ def render(
     tokens = {
         "WF_CMD": f"python3 {display_target(target)}/wf",
         "ARGUMENTS": "the user's request",
+        **runtime_primitives(target).to_tokens(),
     }
     rendered: list[RenderedFile] = [
         RenderedFile(

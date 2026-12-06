@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import (
     RenderedFile,
+    RuntimePrimitives,
     SymlinkEntry,
     display_target,
     format_markdown,
@@ -51,6 +52,32 @@ def _render_permissions(meta: dict[str, str]) -> list[str]:
     return lines
 
 
+def runtime_primitives(_target: Path) -> RuntimePrimitives:
+    """Return OpenCode-native bindings for workflow runtime primitives."""
+    return RuntimePrimitives(
+        board_open_short=(
+            "print the board URL once in chat immediately, open it once with "
+            "`browser.tabs.open({url})` when available"
+        ),
+        board_open_lifecycle=(
+            "Immediately print that URL once in chat as soon as the board is created, "
+            "and also open it once with `browser.tabs.open({url})` when available. "
+            "Never re-open it, never reload it, never call `browser.tabs.open({path})` "
+            "for status."
+        ),
+        ask_multi="one `question` call (`multiple: true`)",
+        ask_single="one `question` call (`multiple: false`)",
+        ask_forks="one `question` call",
+        child_qa_continuation="resume each paused child with `sessionID` and its answer",
+        worktree_scoping="the shell `workdir` parameter or `git -C <worktree>`",
+        load_feature_brief_skill="Load the `feature-brief` skill",
+        skill_dir_binding=(
+            "`$SKILL_DIR` = the `Base directory for this skill:` path reported when "
+            "`feature-brief` loads"
+        ),
+    )
+
+
 def render(
     workflows_dir: Path,
     target: Path,
@@ -60,6 +87,7 @@ def render(
     tokens = {
         "WF_CMD": f"python3 {display_target(target)}/wf",
         "ARGUMENTS": "$ARGUMENTS",
+        **runtime_primitives(target).to_tokens(),
     }
     rendered: list[RenderedFile] = []
 

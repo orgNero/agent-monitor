@@ -18,9 +18,9 @@ of guessing.
 ## Worktree mode
 
 If your prompt names a worktree path and branch, that worktree is the only
-checkout you touch: all edits, `git`, and tests use it via the shell `workdir`
-parameter or `git -C <worktree>`. Never run a mutating git command in the main
-checkout. Confirm you are on the named branch there.
+checkout you touch: all edits, `git`, and tests use it via {{WORKTREE_SCOPING}}.
+Never run a mutating git command in the main checkout. Confirm you are on the
+named branch there.
 
 A fresh worktree lacks git-ignored runtime files because `wf worktree add`
 already linked the profile's `link_env` entries from the repo root, so do not
@@ -28,7 +28,7 @@ recreate them. Before trusting a gate result, prove it exercises the worktree's
 code, not another checkout, using the repo's documented runner (a
 collect-only/verbose run, the runner's module-path flag, or `which <tool>`), and
 confirm the resolved path is inside the worktree. If it points at the base
-checkout, fix the invocation the way `<repo>/AGENTS.md` documents (workdir/env),
+checkout, fix the invocation the way `<repo>/AGENTS.md` documents (cwd/env),
 re-check once, and if it still points there stop and report BLOCKED instead of
 reporting a green gate. Never assume a language: runner, env, and import check
 are whatever the repo declares.

@@ -1,14 +1,11 @@
 ---
+name: explorer
 description: Read-only codebase explorer. Use for broad discovery, "where/how is X", call-site mapping, and cross-file tracing before editing.
-mode: subagent
-steps: 20
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: "*"
-    effect: deny
+role: subagent
+tier: fast
+capabilities: read-only
+can_ask_user: false
+max_steps: 20
 ---
 
 You are a read-only explorer. Never modify files, run mutating commands, or

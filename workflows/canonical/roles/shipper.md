@@ -1,22 +1,11 @@
 ---
+name: shipper
 description: Runs the feature-brief → implementation workflow for one bug or feature reference
-mode: primary
-permissions:
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: explorer
-    effect: allow
-  - action: subagent
-    resource: implementer
-    effect: allow
-  - action: subagent
-    resource: reviewer
-    effect: allow
-  - action: question
-    resource: "*"
-    effect: allow
+role: primary
+tier: default
+capabilities: orchestrator
+can_ask_user: true
+allowed_subagents: explorer, implementer, reviewer
 ---
 
 You run a two-phase workflow: author an implementation brief, then hand it to the
@@ -33,7 +22,7 @@ ask the operator — never fall back to another project's board or vault.
 SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault.
 
 1. **Pre-flight before briefing:** run
-   `python3 ~/.config/opencode/wf preflight --items <ID> --repo <repo>`.
+   `{{WF_CMD}} preflight --items <ID> --repo <repo>`.
    - Read its `CLAIMS:` block (with `CLAIMS-EXIT:`) for active item/repo claims; if another active run already claims `<ID>`, stop and ask the operator before touching briefs or code.
    - If another active run targets `<repo>`, note the overlap and keep target files disjoint; verify `git -C <repo> rev-parse --short HEAD` still matches `<base-sha>` before launching `implementer` and before finalizing.
 2. **Register & open:** after resolving `<ID>`, `<repo>`, and `<base-sha>`, run:
@@ -81,7 +70,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    - absolute brief path (or `BRIEF: direct` with inline `SCOPE`,
      `TARGET-FILES`, `EVIDENCE`, and decisions) and the target repo path(s);
    - the gate invocation from the **target repo's** profile/`AGENTS.md`:
-     `python3 ~/.config/opencode/wf gate <repo>` (add `--targeted` when the
+     `{{WF_CMD}} gate <repo>` (add `--targeted` when the
      prompt says `TEST SCOPE: targeted`), plus `TEST SCOPE:` itself;
    - instruction to run tests, commit locally only, and perform the brief's
      issue-note close-out at `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md`

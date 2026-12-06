@@ -1,13 +1,14 @@
 ---
+name: team
 description: Brief a batch of ready backlog items in parallel, implement each in its own worktree, and assemble a review branch
-agent: lead
+entrypoint_role: lead
 ---
 
-Run the team workflow. `$ARGUMENTS` optionally narrows the intake to specific
+Run the team workflow. `{{ARGUMENTS}}` optionally narrows the intake to specific
 IDs, a repo, or a status.
 
-Start with Phase 0 only: run `python3 ~/.config/opencode/wf preflight` (add
-`--items`/`--repo` when `$ARGUMENTS` narrows the intake), bind `$BOARD` from its
+Start with Phase 0 only: run `{{WF_CMD}} preflight` (add
+`--items`/`--repo` when `{{ARGUMENTS}}` narrows the intake), bind `$BOARD` from its
 `BOARD:` line, take `OPEN-ITEMS:` as the intake listing and
 `CLAIMS:`/`CLAIMS-EXIT:` as the active-claim check to
 exclude any item IDs already claimed by another active team (flagging any

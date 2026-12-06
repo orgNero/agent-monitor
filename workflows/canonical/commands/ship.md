@@ -1,14 +1,15 @@
 ---
+name: ship
 description: Author a feature/bug brief, then implement and commit it locally
-agent: shipper
+entrypoint_role: shipper
 ---
 
-Run the feature-brief → implementation workflow for: $ARGUMENTS
+Run the feature-brief → implementation workflow for: {{ARGUMENTS}}
 
-If `$ARGUMENTS` is empty, ask for the item ID or feature reference first.
+If `{{ARGUMENTS}}` is empty, ask for the item ID or feature reference first.
 
 0. **Phase 0 — Resolve the project profile.** Run
-   `python3 ~/.config/opencode/wf preflight --items "<ID>" --repo "<repo>"`
+   `{{WF_CMD}} preflight --items "<ID>" --repo "<repo>"`
    and bind the Shared Contract variables from its lines (`BOARD`,
    `WORKTREES`, `ISSUES`, `BRIEFS`, `ARCHIVE`, `CLOSEOUT`) — see
    `agents/lead.md` § Profile resolution. Exit code `2` means the profile is

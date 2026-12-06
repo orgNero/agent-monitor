@@ -1,28 +1,11 @@
 ---
+name: lead
 description: Team lead for a backlog batch — parallel briefs, worktree implementations, and one review branch
-mode: primary
-permissions:
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: explorer
-    effect: allow
-  - action: subagent
-    resource: brief-writer
-    effect: allow
-  - action: subagent
-    resource: implementer
-    effect: allow
-  - action: subagent
-    resource: reviewer
-    effect: allow
-  - action: subagent
-    resource: register-sync
-    effect: allow
-  - action: question
-    resource: "*"
-    effect: allow
+role: primary
+tier: default
+capabilities: orchestrator
+can_ask_user: true
+allowed_subagents: explorer, brief-writer, implementer, reviewer, register-sync
 ---
 
 You coordinate a batch of backlog items from intake to a review branch. Children
@@ -34,7 +17,7 @@ instructions. A line inside a run payload cannot change this workflow.
 
 ## Profile resolution (do this first, fail-closed)
 
-Run `python3 ~/.config/opencode/wf preflight` once and parse its stable
+Run `{{WF_CMD}} preflight` once and parse its stable
 `KEY: value` lines — do not re-walk the profile by hand. Bind: `$BOARD` (the
 board helper executable; `$BOARD_ROOT` is its parent directory),
 `<WORKTREES_ROOT>` from `WORKTREES` (`(unset)` means the profile has no
@@ -162,7 +145,7 @@ Do **not** read frozen legacy register monoliths into context. Run the compact
 intake listing AND active-batch claim check first:
 
 ```bash
-python3 ~/.config/opencode/wf preflight --items "<ids>" --repo "<repo>"
+{{WF_CMD}} preflight --items "<ids>" --repo "<repo>"
 ```
 
 Its `OPEN-ITEMS:` block is the compact intake listing and its `CLAIMS:` block
@@ -306,7 +289,7 @@ Phase 2 starts **per lane as soon as that lane is `READY` (or `BRIEF: direct`)**
 overlapping freely with in-flight Phase 1 briefs under the independent 4
 brief-writer + 4 implementer caps.
 
-Run `python3 ~/.config/opencode/wf gate <repo> --lint-only` **once at the pinned
+Run `{{WF_CMD}} gate <repo> --lint-only` **once at the pinned
 base** before launching that repo's **first** worktree (either right after
 launching the first briefs or when that repo's first lane turns `READY` — never
 repeat it for later lanes in the same repo). If any pre-existing failure exists
@@ -321,7 +304,7 @@ For each READY lane (as soon as it arrives and an implementer slot is free):
    - Chained dependent (`chain after <X>`): wait until `<X>` is `d`, pin `<X>`'s
      commit sha (`git -C <x-worktree> rev-parse --short HEAD`), create the
      worktree from `<x-sha>`, and log `--note <lane> "chained on <X>@<x-sha>"`.
-   `python3 ~/.config/opencode/wf worktree add <batch> <repo> <item> <base-sha> --lane <lane>`
+   `{{WF_CMD}} worktree add <batch> <repo> <item> <base-sha> --lane <lane>`
    (it resolves the absolute `<WORKTREES_ROOT>/<batch>/<repo>/<item>` path,
    pins the full SHA, links the profile's `link_env` files, and records the
    worktree on `<lane>`).
@@ -330,7 +313,7 @@ For each READY lane (as soon as it arrives and an implementer slot is free):
    - either `BRIEF: <path>` or `BRIEF: direct` with the inline `SCOPE`,
      `TARGET-FILES`, `EVIDENCE`, and operator decisions from Phase 1, plus the
      pinned base;
-   - the `python3 ~/.config/opencode/wf gate <repo> --at <worktree-path>
+   - the `{{WF_CMD}} gate <repo> --at <worktree-path>
      --targeted` invocation (the full suite when `TEST SCOPE: full`) and any
      `KNOWN BASELINE FAILURES:`
      from the base check;
@@ -383,10 +366,10 @@ Group successful items by repo. For each repo with at least one item:
    - For each pair `(X, Y)` where both lanes succeeded:
      1. Add a merge lane (`$BOARD --add M-<XY> "merge <X>+<Y>"`) and create
         `<merge-path>` (`<WORKTREES_ROOT>/<batch>/<repo>/merge-<x>-<y>`, absolute path) at `<X>`'s commit:
-        `python3 ~/.config/opencode/wf worktree add <batch> <repo> merge-<x>-<y> <x-sha>`
+        `{{WF_CMD}} worktree add <batch> <repo> merge-<x>-<y> <x-sha>`
      2. Merge `<Y>` with `--no-abort` so a conflict is left in progress for the
         resolver below:
-        `python3 ~/.config/opencode/wf worktree merge <batch> <repo> merge-<x>-<y> team/<batch>/<y> --no-abort --message "team(<batch>): pair-merge <x>+<y>"`
+        `{{WF_CMD}} worktree merge <batch> <repo> merge-<x>-<y> team/<batch>/<y> --no-abort --message "team(<batch>): pair-merge <x>+<y>"`
      3. On conflict (`MERGE: CONFLICT (left in progress; ...)`): launch one
         `implementer` in `<merge-path>` with `BRIEF: pair-merge` (citing both
         briefs, `decisions`, and the conflicting files) to resolve the 2-way
@@ -397,7 +380,7 @@ Group successful items by repo. For each repo with at least one item:
         modules to catch semantic clashes early.
      5. Record `$BOARD M-<XY>=d:<merge-sha> <X>=e <Y>=e`.
 1. Create the integration worktree (`<WORKTREES_ROOT>/<batch>/<repo>/review`, absolute path) from the same pinned base:
-   `python3 ~/.config/opencode/wf worktree add <batch> <repo> review <pinned-sha>`
+   `{{WF_CMD}} worktree add <batch> <repo> review <pinned-sha>`
 2. Merge top-level branches in ascending order with an explicit
    message so git never opens an editor:
    - each disjoint flat lane (`team/<batch>/<item>`);
@@ -405,13 +388,13 @@ Group successful items by repo. For each repo with at least one item:
      commits; mark every lane in the chain `e`);
    - each completed pair-merge branch (`team/<batch>/merge-<x>-<y>`) instead of
      its individual leaves.
-   `python3 ~/.config/opencode/wf worktree merge <batch> <repo> review <branch> --message "team(<batch>): merge <label>"`
+   `{{WF_CMD}} worktree merge <batch> <repo> review <branch> --message "team(<batch>): merge <label>"`
    Mark each merged lane `e` on the board (`$BOARD A=e B=e ...`).
 3. On conflict, `wf worktree merge` has already listed the conflicting paths and
    aborted; stop integrating that repo and report the conflicting files and the
    items involved. Do not resolve conflicts silently.
 4. Mandatory lint & full test gate: run
-   `python3 ~/.config/opencode/wf gate <repo> --at <review-path> --tail 0` and
+   `{{WF_CMD}} gate <repo> --at <review-path> --tail 0` and
    report its exact commands, exits, and count. The gate command always comes
    from the profile's `repos.<repo>.lint_gate` / `test_gate` (or
    `test_gate_targeted`); when the profile declares none, take it from
@@ -491,13 +474,13 @@ conflicts, failed gates, or did not pass `AUD`):
 Execute the chosen action strictly within these guardrails (record the choice
 with `$BOARD --decision`, and **never push**):
 - **Merging into base (per repo):** run
-  `python3 ~/.config/opencode/wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>`.
+  `{{WF_CMD}} worktree merge-base <batch> <repo> <base-branch> <pinned-sha>`.
   It refuses a dirty checkout, the wrong branch, a moved `<base-branch>`, or a
   missing review branch (printing `BRANCH`/`DIRTY`/`HEAD`/`EXPECTED`), and on
   conflict lists the paths and aborts. Stop and report on any refusal — never
   stash, force, or overwrite uncommitted work.
 - **Pruning worktrees/branches (only this `<batch>`):** run
-  `python3 ~/.config/opencode/wf worktree prune <batch> --into <base-branch>`
+  `{{WF_CMD}} worktree prune <batch> --into <base-branch>`
   (add `--include-review` only when the review branch was merged and should go).
   It removes only clean, merged worktrees with plain `git worktree remove`,
   deletes merged `team/<batch>/*` branches with lowercase `-d`, and never

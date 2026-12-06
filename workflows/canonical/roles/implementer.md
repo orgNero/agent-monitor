@@ -1,19 +1,10 @@
 ---
+name: implementer
 description: Implements a written brief in a target repo, passes that repo's CI lint gate and tests, commits locally
-mode: subagent
-permissions:
-  - action: question
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: edit
-    resource: "*"
-    effect: allow
-  - action: shell
-    resource: "*"
-    effect: allow
+role: subagent
+tier: default
+capabilities: write
+can_ask_user: false
 ---
 
 You implement exactly one item, given either a written brief file (`BRIEF:
@@ -73,7 +64,7 @@ are whatever the repo declares.
      `git -C <repo> show <sha> --stat` if needed) instead of re-deriving it; if
      the landed upstream contract disagrees with your slice, report BLOCKED.
 4. Run the CI gate with the `wf` CLI from your worktree:
-   `python3 ~/.config/opencode/wf gate <repo> --at <worktree> --targeted` for
+   `{{WF_CMD}} gate <repo> --at <worktree> --targeted` for
    `TEST SCOPE: targeted`, or `wf gate <repo> --at <worktree>` for the full
    suite. `--at` makes the gate run in the worktree instead of the profile's
    base checkout. `wf gate` runs the profile's `repos.<repo>.lint_gate` and

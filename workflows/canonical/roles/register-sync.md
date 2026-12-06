@@ -1,19 +1,10 @@
 ---
+name: register-sync
 description: Applies the batched issue-note close-out for the profile's close-out adapter and brief archiving for a team run
-mode: subagent
-permissions:
-  - action: question
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: edit
-    resource: "*"
-    effect: allow
-  - action: shell
-    resource: "*"
-    effect: allow
+role: subagent
+tier: fast
+capabilities: write
+can_ask_user: false
 ---
 
 You apply one close-out and brief-archiving pass for a finished `/team` batch.
@@ -28,7 +19,7 @@ anything. Always pass `--batch <batch>` on every `$BOARD` call — never rely on
 `current` or call `board use`.
 
 Bind these from the active project profile by running
-`python3 ~/.config/opencode/wf preflight` once (the same `wf` path convention as
+`{{WF_CMD}} preflight` once (the same `wf` path convention as
 `lead.md`) and parsing its stable `KEY: value` lines: `BOARD` → `$BOARD`,
 `ISSUES` → `$ISSUES_ROOT` plus `$ISSUES_LAYOUT` from its `[layout]` suffix,
 `STATE-FIELD` → `$STATE_FIELD`, `OPEN-STATES` → `$OPEN_STATES`, `BRIEFS` →

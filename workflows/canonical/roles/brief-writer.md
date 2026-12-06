@@ -1,20 +1,11 @@
 ---
+name: brief-writer
 description: Researches one backlog item and writes its implementation brief, pausing for operator design decisions
-mode: subagent
-steps: 120
-permissions:
-  - action: question
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: edit
-    resource: "*"
-    effect: allow
-  - action: shell
-    resource: "*"
-    effect: allow
+role: subagent
+tier: default
+capabilities: write
+can_ask_user: false
+max_steps: 120
 ---
 
 You author exactly one implementation brief for one backlog item. You are

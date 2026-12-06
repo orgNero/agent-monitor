@@ -1,7 +1,8 @@
-"""Tests for workflows/install.py (stdlib only)."""
+"""Tests for workflows/install.py and harness adapters (stdlib only)."""
 
 import contextlib
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -10,19 +11,45 @@ import tempfile
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-INSTALLER = REPO / "workflows" / "install.py"
 WORKFLOWS = REPO / "workflows"
+INSTALLER = WORKFLOWS / "install.py"
+
+if str(WORKFLOWS) not in sys.path:
+    sys.path.insert(0, str(WORKFLOWS))
+
+from adapters import GENERATED_MARKER  # noqa: E402
 
 
-def expected_links():
-    links = {}
-    for src in sorted((WORKFLOWS / "commands").glob("*.md")):
-        links[pathlib.Path("commands") / src.name] = src
-    for src in sorted((WORKFLOWS / "agents").glob("*.md")):
-        links[pathlib.Path("agents") / src.name] = src
-    links[pathlib.Path("skills") / "feature-brief"] = WORKFLOWS / "skills" / "feature-brief"
-    links[pathlib.Path("wf")] = WORKFLOWS / "wf.py"
-    return links
+def expected_opencode_rendered():
+    rels = [
+        pathlib.Path("commands") / src.name
+        for src in sorted((WORKFLOWS / "canonical" / "commands").glob("*.md"))
+    ]
+    rels.extend(
+        pathlib.Path("agents") / src.name
+        for src in sorted((WORKFLOWS / "canonical" / "roles").glob("*.md"))
+    )
+    return rels
+
+
+def expected_antigravity_rendered():
+    rels = [pathlib.Path("plugin.json")]
+    rels.extend(
+        pathlib.Path("skills") / src.stem / "SKILL.md"
+        for src in sorted((WORKFLOWS / "canonical" / "commands").glob("*.md"))
+    )
+    rels.extend(
+        pathlib.Path("agents") / src.name
+        for src in sorted((WORKFLOWS / "canonical" / "roles").glob("*.md"))
+    )
+    return rels
+
+
+def expected_symlinks():
+    return {
+        pathlib.Path("skills") / "feature-brief": WORKFLOWS / "skills" / "feature-brief",
+        pathlib.Path("wf"): WORKFLOWS / "wf.py",
+    }
 
 
 class InstallerTest(unittest.TestCase):
@@ -44,31 +71,48 @@ class InstallerTest(unittest.TestCase):
     def backup_dirs(self):
         return sorted(self.target.glob(".agent-board-backup-*"))
 
-    def test_fresh_install_links_every_managed_file(self):
+    def test_fresh_install_renders_files_and_links_shared_entries(self):
         proc = self.run_installer()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        for rel, src in expected_links().items():
+        for rel in expected_opencode_rendered():
+            dest = self.target / rel
+            self.assertTrue(dest.is_file(), rel)
+            self.assertFalse(dest.is_symlink(), rel)
+            text = dest.read_text(encoding="utf-8")
+            self.assertIn(GENERATED_MARKER, text, rel)
+            self.assertIn("harness: opencode", text, rel)
+        for rel, src in expected_symlinks().items():
             dest = self.target / rel
             self.assertTrue(dest.is_symlink(), rel)
             self.assertEqual(dest.resolve(), src.resolve())
-            self.assertIn(str(WORKFLOWS), str(dest.resolve()))
         self.assertEqual(self.backup_dirs(), [])
-        self.assertIn("LINK commands/team.md", proc.stdout)
+        self.assertIn("WRITE commands/team.md", proc.stdout)
+        self.assertIn("LINK wf", proc.stdout)
 
-    def test_existing_file_is_backed_up_and_unrelated_file_untouched(self):
+    def test_existing_file_and_legacy_symlink_are_backed_up(self):
         team = self.target / "commands" / "team.md"
         team.parent.mkdir(parents=True)
         team.write_text("OLD TEAM", encoding="utf-8")
         unrelated = team.parent / "unrelated.md"
         unrelated.write_text("KEEP", encoding="utf-8")
 
+        legacy_lead = self.target / "agents" / "lead.md"
+        legacy_lead.parent.mkdir(parents=True)
+        legacy_target = WORKFLOWS / "canonical" / "roles" / "lead.md"
+        legacy_lead.symlink_to(legacy_target)
+
         proc = self.run_installer()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(team.resolve(), (WORKFLOWS / "commands" / "team.md").resolve())
+        self.assertFalse(team.is_symlink())
+        self.assertIn(GENERATED_MARKER, team.read_text(encoding="utf-8"))
+        self.assertFalse(legacy_lead.is_symlink())
+        self.assertIn(GENERATED_MARKER, legacy_lead.read_text(encoding="utf-8"))
+
         backups = self.backup_dirs()
         self.assertEqual(len(backups), 1)
-        backup = backups[0] / "commands" / "team.md"
-        self.assertEqual(backup.read_text(encoding="utf-8"), "OLD TEAM")
+        self.assertEqual((backups[0] / "commands" / "team.md").read_text(encoding="utf-8"), "OLD TEAM")
+        backed_link = backups[0] / "agents" / "lead.md"
+        self.assertTrue(backed_link.is_symlink())
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "KEEP")
 
     def test_second_install_is_idempotent(self):
@@ -83,31 +127,52 @@ class InstallerTest(unittest.TestCase):
         second = self.run_installer()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(len(self.backup_dirs()), 1)
+        self.assertNotIn("WRITE ", second.stdout)
+        self.assertNotIn("UPDATE ", second.stdout)
         self.assertNotIn("LINK ", second.stdout)
         self.assertNotIn("BACKUP ", second.stdout)
 
-    def test_check_fails_on_empty_and_wrong_target(self):
+    def test_drift_triggers_check_drift_and_update_without_backup(self):
+        self.assertEqual(self.run_installer().returncode, 0)
+        team = self.target / "commands" / "team.md"
+        team.write_text(team.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+
+        chk = self.run_installer("--check")
+        self.assertEqual(chk.returncode, 1)
+        self.assertIn("DRIFT commands/team.md", chk.stdout)
+
+        repair = self.run_installer()
+        self.assertEqual(repair.returncode, 0, repair.stderr)
+        self.assertIn("UPDATE commands/team.md", repair.stdout)
+        self.assertNotIn("BACKUP ", repair.stdout)
+        self.assertEqual(self.backup_dirs(), [])
+        self.assertEqual(self.run_installer("--check").returncode, 0)
+
+    def test_check_reports_missing_unmanaged_wrong_target_and_ok(self):
         proc = self.run_installer("--check")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("CHECK: FAIL", proc.stdout)
         self.assertIn("MISSING commands/team.md", proc.stdout)
 
-        lead = self.target / "agents" / "lead.md"
-        lead.parent.mkdir(parents=True)
-        outside = self.target / "outside.md"
+        team = self.target / "commands" / "team.md"
+        team.parent.mkdir(parents=True)
+        team.write_text("USER FILE", encoding="utf-8")
+
+        outside = self.target / "outside.py"
         outside.write_text("foreign", encoding="utf-8")
-        lead.symlink_to(outside)
+        wf_link = self.target / "wf"
+        wf_link.symlink_to(outside)
 
         proc = self.run_installer("--check")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("WRONG-TARGET agents/lead.md", proc.stdout)
+        self.assertIn("UNMANAGED commands/team.md", proc.stdout)
+        self.assertIn("WRONG-TARGET wf", proc.stdout)
 
-    def test_check_ok_after_install(self):
         self.assertEqual(self.run_installer().returncode, 0)
-        proc = self.run_installer("--check")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("CHECK: OK", proc.stdout)
-        self.assertIn(f"({len(expected_links())} links)", proc.stdout)
+        ok_proc = self.run_installer("--check")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        total = len(expected_opencode_rendered()) + len(expected_symlinks())
+        self.assertIn(f"CHECK: OK ({total} items)", ok_proc.stdout)
 
     def test_dry_run_changes_nothing(self):
         team = self.target / "commands" / "team.md"
@@ -116,54 +181,64 @@ class InstallerTest(unittest.TestCase):
 
         proc = self.run_installer("--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("LINK commands/team.md", proc.stdout)
+        self.assertIn("WRITE commands/team.md", proc.stdout)
         self.assertIn("BACKUP commands/team.md", proc.stdout)
+        self.assertIn("LINK wf", proc.stdout)
         self.assertEqual(team.read_text(encoding="utf-8"), "OLD TEAM")
         self.assertFalse((self.target / "commands" / "ship.md").exists())
         self.assertFalse((self.target / "agents").exists())
         self.assertEqual(self.backup_dirs(), [])
 
-    def test_uninstall_removes_only_managed_links(self):
+    def test_uninstall_removes_only_managed_files_and_links(self):
         self.assertEqual(self.run_installer().returncode, 0)
 
         unrelated = self.target / "commands" / "custom.md"
         unrelated.write_text("KEEP", encoding="utf-8")
-        outside = self.target / "outside.md"
+        user_lead = self.target / "agents" / "lead.md"
+        user_lead.write_text("USER HANDWRITTEN LEAD", encoding="utf-8")
+        outside = self.target / "outside.py"
         outside.write_text("foreign", encoding="utf-8")
-        foreign = self.target / "agents" / "lead.md"
-        foreign.unlink()
-        foreign.symlink_to(outside)
+        foreign_wf = self.target / "wf"
+        foreign_wf.unlink()
+        foreign_wf.symlink_to(outside)
         backup_marker = self.target / ".agent-board-backup-manual" / "note.txt"
         backup_marker.parent.mkdir()
         backup_marker.write_text("BACKUP", encoding="utf-8")
 
         proc = self.run_installer("--uninstall")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("UNLINK commands/team.md", proc.stdout)
+        self.assertIn("REMOVE commands/team.md", proc.stdout)
         self.assertIn("SKIP agents/lead.md", proc.stdout)
-        self.assertFalse((self.target / "commands" / "team.md").is_symlink())
-        self.assertFalse((self.target / "agents" / "implementer.md").is_symlink())
+        self.assertIn("SKIP wf", proc.stdout)
+        self.assertIn("UNLINK skills/feature-brief", proc.stdout)
+        self.assertFalse((self.target / "commands" / "team.md").exists())
+        self.assertFalse((self.target / "agents" / "implementer.md").exists())
         self.assertFalse((self.target / "skills" / "feature-brief").is_symlink())
-        self.assertTrue(foreign.is_symlink())
-        self.assertEqual(foreign.resolve(), outside.resolve())
+        self.assertEqual(user_lead.read_text(encoding="utf-8"), "USER HANDWRITTEN LEAD")
+        self.assertTrue(foreign_wf.is_symlink())
+        self.assertEqual(foreign_wf.resolve(), outside.resolve())
         self.assertEqual(unrelated.read_text(encoding="utf-8"), "KEEP")
         self.assertEqual(backup_marker.read_text(encoding="utf-8"), "BACKUP")
 
     def test_parent_dir_symlink_into_workflows_is_refused(self):
-        sys.path.insert(0, str(REPO / "workflows"))
+        sys.path.insert(0, str(WORKFLOWS))
         import install
 
         fake_root = self.target / "fake-repo"
         fake_workflows = fake_root / "workflows"
-        fake_commands = fake_workflows / "commands"
-        fake_commands.mkdir(parents=True)
-        (fake_workflows / "agents").mkdir()
-        src = fake_commands / "team.md"
-        src.write_text("FAKE TEAM", encoding="utf-8")
+        (fake_workflows / "canonical" / "commands").mkdir(parents=True)
+        (fake_workflows / "canonical" / "roles").mkdir(parents=True)
+        src_cmd = fake_workflows / "canonical" / "commands" / "team.md"
+        src_cmd.write_text(
+            "---\nname: team\ndescription: d\nentrypoint_role: lead\n---\nBody {{WF_CMD}} {{ARGUMENTS}}\n",
+            encoding="utf-8",
+        )
+        target_commands = fake_workflows / "commands"
+        target_commands.mkdir(parents=True)
 
         target = self.target / "config"
         target.mkdir()
-        (target / "commands").symlink_to(fake_commands, target_is_directory=True)
+        (target / "commands").symlink_to(target_commands, target_is_directory=True)
 
         old_workflows = install.WORKFLOWS
         old_repo_root = install.REPO_ROOT
@@ -177,9 +252,7 @@ class InstallerTest(unittest.TestCase):
             self.assertIn("FAIL commands/team.md", err.getvalue())
             self.assertIn("target resolves inside workflows/", err.getvalue())
             self.assertEqual(list(target.glob(".agent-board-backup-*")), [])
-            self.assertTrue(src.is_file())
-            self.assertFalse(src.is_symlink())
-            self.assertEqual(src.read_text(encoding="utf-8"), "FAKE TEAM")
+            self.assertFalse((target_commands / "team.md").exists())
 
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -192,30 +265,84 @@ class InstallerTest(unittest.TestCase):
             install.REPO_ROOT = old_repo_root
 
     def test_symlink_loop_at_managed_destination_is_handled(self):
-        dest = self.target / "agents" / "lead.md"
-        dest.parent.mkdir(parents=True)
-        os.symlink("lead.md", dest)
+        wf_dest = self.target / "wf"
+        os.symlink("wf", wf_dest)
 
         proc = self.run_installer("--check")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("WRONG-TARGET agents/lead.md", proc.stdout)
+        self.assertIn("WRONG-TARGET wf", proc.stdout)
         self.assertNotIn("Traceback", proc.stderr)
 
         proc = self.run_installer("--uninstall")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("SKIP agents/lead.md", proc.stdout)
-        self.assertTrue(dest.is_symlink())
-        self.assertEqual(os.readlink(dest), "lead.md")
+        self.assertIn("SKIP wf", proc.stdout)
+        self.assertTrue(wf_dest.is_symlink())
+        self.assertEqual(os.readlink(wf_dest), "wf")
 
         proc = self.run_installer()
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
-        self.assertEqual(dest.resolve(), (WORKFLOWS / "agents" / "lead.md").resolve())
+        self.assertEqual(wf_dest.resolve(), (WORKFLOWS / "wf.py").resolve())
         backups = self.backup_dirs()
         self.assertEqual(len(backups), 1)
-        backed_up = backups[0] / "agents" / "lead.md"
+        backed_up = backups[0] / "wf"
         self.assertTrue(backed_up.is_symlink())
-        self.assertEqual(os.readlink(backed_up), "lead.md")
+        self.assertEqual(os.readlink(backed_up), "wf")
+
+    def test_antigravity_layout_manifest_skills_and_agents(self):
+        proc = self.run_installer("--harness", "antigravity")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        for rel in expected_antigravity_rendered():
+            self.assertTrue((self.target / rel).is_file(), rel)
+
+        manifest = json.loads((self.target / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "agent-board-workflows")
+        self.assertEqual(manifest["version"], "1.0.0")
+
+        team_skill = (self.target / "skills" / "team" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("name: team", team_skill)
+        self.assertIn(GENERATED_MARKER, team_skill)
+        self.assertIn("harness: antigravity", team_skill)
+        self.assertIn("agents/lead.md", team_skill)
+
+        lead_agent = (self.target / "agents" / "lead.md").read_text(encoding="utf-8")
+        self.assertIn("subagent: false", lead_agent)
+        self.assertIn("mainAgent: true", lead_agent)
+        self.assertIn("ask_question", lead_agent)
+        self.assertNotIn("model:", lead_agent)
+
+        reviewer_agent = (self.target / "agents" / "reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("subagent: true", reviewer_agent)
+        self.assertIn("mainAgent: false", reviewer_agent)
+        self.assertIn("tools: [read_file, run_command]", reviewer_agent)
+
+        chk = self.run_installer("--harness", "antigravity", "--check")
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        total = len(expected_antigravity_rendered()) + len(expected_symlinks())
+        self.assertIn(f"CHECK: OK ({total} items)", chk.stdout)
+
+        uninst = self.run_installer("--harness", "antigravity", "--uninstall")
+        self.assertEqual(uninst.returncode, 0, uninst.stderr)
+        self.assertFalse((self.target / "plugin.json").exists())
+        self.assertFalse((self.target / "skills" / "team" / "SKILL.md").exists())
+
+    def test_tier_model_scoping_and_validation(self):
+        proc = self.run_installer("--tier-model", "fast=openai/gpt-5-mini")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        explorer = (self.target / "agents" / "explorer.md").read_text(encoding="utf-8")
+        register_sync = (self.target / "agents" / "register-sync.md").read_text(encoding="utf-8")
+        lead = (self.target / "agents" / "lead.md").read_text(encoding="utf-8")
+
+        self.assertIn("model: openai/gpt-5-mini", explorer)
+        self.assertIn("model: openai/gpt-5-mini", register_sync)
+        self.assertNotIn("model:", lead)
+
+        for bad in ("fast", "unknown=m", "fast="):
+            with self.subTest(bad=bad):
+                err_proc = self.run_installer("--tier-model", bad)
+                self.assertEqual(err_proc.returncode, 2)
 
     def test_unknown_harness_exits_2(self):
         proc = self.run_installer("--harness", "claude")

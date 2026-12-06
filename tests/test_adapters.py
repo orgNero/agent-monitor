@@ -1,0 +1,673 @@
+import importlib.util
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
+BOARD_BIN = REPO_DIR / "board"
+ADAPTERS_DIR = REPO_DIR / "adapters"
+COMMON_BIN = ADAPTERS_DIR / "_common.py"
+CLAUDE_WATCHER_BIN = ADAPTERS_DIR / "claude_code_watcher.py"
+CODEX_WATCHER_BIN = ADAPTERS_DIR / "codex_watcher.py"
+HOOK_ADAPTER_BIN = ADAPTERS_DIR / "hook_adapter.py"
+
+
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _clean_board_env(sid_env=None):
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
+                     "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "BOARD_BATCH",
+                     "AGENT_BOARD_DIR", "BOARD_DIR")
+    }
+    if sid_env:
+        env.update(sid_env)
+    return env
+
+
+class AdapterCommonTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.common = _load_module("adapter_common_under_test", COMMON_BIN)
+
+    def test_classify_tool_across_harnesses_is_secret_free(self):
+        c = self.common
+        self.assertEqual(
+            c.classify_tool("Edit", {"file_path": "/home/secret/repo/src/parser.py"}),
+            "editing parser.py",
+        )
+        self.assertEqual(
+            c.classify_tool("Read", {"file_path": "/private/creds/config.yaml"}),
+            "reading config.yaml",
+        )
+        self.assertEqual(
+            c.classify_tool("Bash", {"command": "API_KEY=supersecret pytest -q tests/"}),
+            "running tests",
+        )
+        self.assertNotIn("supersecret", c.classify_tool("Bash", {"command": "API_KEY=supersecret curl https://secret"}))
+        self.assertEqual(
+            c.classify_tool("exec_command", {"cmd": ["bash", "-lc", "ruff check ."]}),
+            "running lint gate",
+        )
+        patch_text = (
+            "*** Begin Patch\n"
+            "*** Update File: /home/secret/app/auth.py\n"
+            "@@ -1 +1 @@\n"
+            "-TOKEN='topsecret'\n"
+            "+TOKEN='redacted'\n"
+            "*** End Patch\n"
+        )
+        res = c.classify_tool("apply_patch", patch_text)
+        self.assertEqual(res, "editing auth.py")
+        self.assertNotIn("topsecret", res)
+        self.assertEqual(c.classify_tool("AskUserQuestion", {"question": "secret?"}), "waiting on question")
+        self.assertEqual(c.classify_tool("Agent", {"prompt": "secret"}), "delegating subagent")
+        self.assertEqual(c.classify_tool("WebFetch", {"url": "https://x/?token=abc"}), "fetching web")
+        self.assertEqual(c.classify_tool("Read", {"file_path": "a.py"}, "error"), "reading a.py (error)")
+
+    def test_normalize_activity_caps_at_160_and_collapses_whitespace(self):
+        c = self.common
+        raw = "  hello\n\t   world   " + ("x" * 200)
+        norm = c.normalize_activity(raw)
+        self.assertEqual(len(norm), 160)
+        self.assertTrue(norm.startswith("hello world "))
+        self.assertNotIn("\n", norm)
+        self.assertNotIn("\t", norm)
+
+    def test_extract_usage_tokens_handles_canonical_anthropic_and_openai(self):
+        c = self.common
+        self.assertEqual(
+            c.extract_usage_tokens({"in": 100, "out": 20, "cache": 500, "reasoning": 5}),
+            (100, 20, 500, 5),
+        )
+        self.assertEqual(
+            c.extract_usage_tokens({
+                "input_tokens": 200,
+                "cache_creation_input_tokens": 800,
+                "cache_read_input_tokens": 5000,
+                "output_tokens": 150,
+            }),
+            (1000, 150, 5000, 0),
+        )
+        self.assertEqual(
+            c.extract_usage_tokens({
+                "input_tokens": 10000,
+                "cached_input_tokens": 8000,
+                "output_tokens": 300,
+                "reasoning_output_tokens": 120,
+            }),
+            (2000, 300, 8000, 120),
+        )
+        self.assertIsNone(c.extract_usage_tokens({"unrelated": 1}))
+        self.assertIsNone(c.extract_usage_tokens("not a dict"))
+
+    def test_compute_step_metrics(self):
+        c = self.common
+        self.assertIsNone(c.compute_step_metrics([]))
+        metrics = c.compute_step_metrics([(10000, 50000), (2000, 61000), (30000, 5000)])
+        self.assertEqual(
+            metrics,
+            {"peak_ctx": 63000, "cache_drops": 1, "cold_in": 30000, "steps": 3},
+        )
+
+    def test_build_pulse_and_usage_cli_args(self):
+        c = self.common
+        pcmd = c.build_pulse_cmd(
+            BOARD_BIN, "ses_1", "  running\ttests  ",
+            batch="b1", lane="A", tokens=(10, 2, 50, 1),
+        )
+        self.assertEqual(
+            pcmd,
+            [
+                sys.executable, str(BOARD_BIN), "pulse",
+                "--batch", "b1", "--lane", "A", "--session", "ses_1",
+                "--tokens-in", "10", "--tokens-out", "2",
+                "--tokens-cache", "50", "--tokens-reasoning", "1",
+                "running tests",
+            ],
+        )
+        ucmd = c.build_usage_cmd(
+            BOARD_BIN, "ses_1", 100, 20, 500, 5,
+            batch="b1", lane="A",
+            metrics={"peak_ctx": 600, "cache_drops": 1, "cold_in": 200, "steps": 3},
+        )
+        self.assertEqual(
+            ucmd,
+            [
+                sys.executable, str(BOARD_BIN), "usage",
+                "--batch", "b1", "--lane", "A", "--session", "ses_1",
+                "--in", "100", "--out", "20", "--cache", "500", "--reasoning", "5",
+                "--peak-ctx", "600", "--cache-drops", "1", "--cold-in", "200", "--steps", "3",
+            ],
+        )
+        # Optional batch/lane omitted when not given (auto-discovery mode)
+        pcmd_min = c.build_pulse_cmd(BOARD_BIN, "ses_1", "working")
+        self.assertEqual(
+            pcmd_min,
+            [sys.executable, str(BOARD_BIN), "pulse", "--session", "ses_1", "working"],
+        )
+
+
+class _BoardFixtureMixin:
+    def _setup_board(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.ws = pathlib.Path(self._td.name)
+        self.state = self.ws / ".team-status"
+        self.state.mkdir()
+        self.board = self.state / "board"
+        self.board.symlink_to(BOARD_BIN)
+
+    def _teardown_board(self):
+        # Ensure any read-only test fixtures can be cleaned up cleanly (never follow symlinks)
+        for root, dirs, files in os.walk(self.ws):
+            os.chmod(root, 0o755)
+            for d in dirs:
+                p = os.path.join(root, d)
+                if not os.path.islink(p):
+                    try:
+                        os.chmod(p, 0o755)
+                    except OSError:
+                        pass
+            for f in files:
+                p = os.path.join(root, f)
+                if not os.path.islink(p):
+                    try:
+                        os.chmod(p, 0o644)
+                    except OSError:
+                        pass
+        self._td.cleanup()
+
+    def _run_board(self, *args, sid_env=None):
+        return subprocess.run(
+            [sys.executable, str(self.board), *args],
+            capture_output=True, text=True,
+            env=_clean_board_env(sid_env), check=True,
+        )
+
+    def _batch_doc(self, batch):
+        return json.loads((self.state / batch / "status.json").read_text())
+
+    def _lanes(self, batch):
+        return {lane["id"]: lane for lane in self._batch_doc(batch)["lanes"]}
+
+
+class ClaudeCodeWatcherTest(_BoardFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_board()
+        self.projects_dir = self.ws / "claude_projects"
+        self.proj = self.projects_dir / "-home-dev-app"
+        self.proj.mkdir(parents=True)
+
+    def tearDown(self):
+        self._teardown_board()
+
+    def _write_jsonl(self, sid, lines):
+        p = self.proj / f"{sid}.jsonl"
+        p.write_text("\n".join(json.dumps(item) for item in lines) + "\n")
+        return p
+
+    def test_claude_watcher_milestones_deduped_usage_and_read_only(self):
+        batch = "20261206-1100"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=EX-IDEA-017; B=BUG-1; C=BUG-2",
+            sid_env={"CLAUDE_SESSION_ID": "cc_lead"},
+        )
+        self._run_board("A=r", "--session", "A", "cc_a", sid_env={"CLAUDE_SESSION_ID": "cc_lead"})
+        self._run_board("B=r", "--session", "B", "cc_b", sid_env={"CLAUDE_SESSION_ID": "cc_lead"})
+        self._run_board("C=d:abc123", "--session", "C", "cc_c", sid_env={"CLAUDE_SESSION_ID": "cc_lead"})
+
+        # Session A: streamed message id repeated twice (must NOT double count),
+        # cache drop on step 3, active Bash test tool with secret in command.
+        self._write_jsonl("cc_a", [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:00:01Z",
+                "message": {
+                    "id": "msg_1",
+                    "content": [{"type": "thinking", "thinking": "private"}],
+                    "usage": {"input_tokens": 2000, "cache_creation_input_tokens": 8000, "cache_read_input_tokens": 50000, "output_tokens": 100},
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:00:02Z",
+                "message": {
+                    "id": "msg_1",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": "/secret/path/board.py"}}],
+                    "usage": {"input_tokens": 2000, "cache_creation_input_tokens": 8000, "cache_read_input_tokens": 50000, "output_tokens": 250},
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-06T10:00:03Z",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_1", "is_error": False}]},
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:00:04Z",
+                "message": {
+                    "id": "msg_2",
+                    "content": [{"type": "tool_use", "id": "tu_2", "name": "Edit", "input": {"file_path": "/secret/path/parser.py"}}],
+                    "usage": {"input_tokens": 2000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 61000, "output_tokens": 400},
+                },
+            },
+            {
+                "type": "user",
+                "timestamp": "2026-12-06T10:00:05Z",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_2", "is_error": False}]},
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:00:06Z",
+                "message": {
+                    "id": "msg_3",
+                    "content": [{"type": "tool_use", "id": "tu_3", "name": "Bash", "input": {"command": "TOKEN=shhh pytest -q tests/"}}],
+                    "usage": {"input_tokens": 30000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 350},
+                },
+            },
+        ])
+        # Session B: finished turn
+        self._write_jsonl("cc_b", [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:01:00Z",
+                "message": {
+                    "id": "msg_b1",
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "all done"}],
+                    "usage": {"input_tokens": 500, "cache_read_input_tokens": 1000, "output_tokens": 80},
+                },
+            },
+        ])
+        # Session C: terminal lane gets no pulse, still gets usage
+        self._write_jsonl("cc_c", [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:01:00Z",
+                "message": {
+                    "id": "msg_c1",
+                    "content": [{"type": "tool_use", "id": "tu_c", "name": "Edit", "input": {"file_path": "/tmp/x.py"}}],
+                    "usage": {"input_tokens": 1200, "cache_read_input_tokens": 3000, "output_tokens": 90},
+                },
+            },
+        ])
+
+        # Enforce read-only source directory & files
+        for p in self.proj.iterdir():
+            os.chmod(p, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        os.chmod(self.proj, 0o555)
+        os.chmod(self.projects_dir, 0o555)
+
+        subprocess.run(
+            [sys.executable, str(CLAUDE_WATCHER_BIN), "run", "--once",
+             "--board", str(self.board), "--projects", str(self.projects_dir)],
+            capture_output=True, text=True, check=True,
+        )
+
+        doc = self._batch_doc(batch)
+        lanes = self._lanes(batch)
+        self.assertEqual(lanes["A"]["activity"], "running tests")
+        self.assertNotIn("shhh", lanes["A"]["activity"])
+        self.assertEqual(lanes["B"]["activity"], "finished turn (awaiting lead)")
+        self.assertNotIn("activity", lanes["C"])
+
+        # Usage for cc_a: msg_1 (10000, 250, 50000) + msg_2 (2000, 400, 61000) + msg_3 (30000, 350, 5000)
+        ua = doc["usage"]["cc_a"]
+        self.assertEqual(ua["in"], 42000)
+        self.assertEqual(ua["out"], 1000)
+        self.assertEqual(ua["cache"], 116000)
+        self.assertEqual(ua["peak_ctx"], 63000)
+        self.assertEqual(ua["cache_drops"], 1)
+        self.assertEqual(ua["cold_in"], 30000)
+        self.assertEqual(ua["steps"], 3)
+        self.assertEqual(doc["usage"]["cc_c"]["in"], 1200)
+        self.assertEqual(doc["usage"]["cc_c"]["out"], 90)
+
+    def test_claude_watcher_handles_tool_errors_api_errors_and_malformed_lines(self):
+        mod = _load_module("claude_watcher_under_test", CLAUDE_WATCHER_BIN)
+        p = self.proj / "cc_err.jsonl"
+        p.write_text("\n".join([
+            "{broken-json",
+            json.dumps({
+                "type": "assistant",
+                "timestamp": "2026-12-06T10:00:01Z",
+                "message": {
+                    "id": "m1",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "Edit", "input": {"file_path": "/a/b/foo.py"}}],
+                },
+            }),
+            json.dumps({
+                "type": "user",
+                "timestamp": "2026-12-06T10:00:02Z",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_1", "is_error": True}]},
+            }),
+        ]) + "\n")
+        snap = mod.parse_session_transcript(p)
+        self.assertEqual(snap["activity"], "editing foo.py (error)")
+        self.assertFalse(snap["is_running"])
+
+        p.write_text(json.dumps({
+            "type": "assistant",
+            "timestamp": "2026-12-06T10:00:03Z",
+            "isApiErrorMessage": True,
+        }) + "\n")
+        snap2 = mod.parse_session_transcript(p)
+        self.assertEqual(snap2["activity"], "session error")
+
+    def test_claude_watcher_start_status_stop_lifecycle(self):
+        st0 = subprocess.run(
+            [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(st0.stdout.strip(), "stopped")
+
+        try:
+            start = subprocess.run(
+                [sys.executable, str(CLAUDE_WATCHER_BIN), "start",
+                 "--board", str(self.board), "--projects", str(self.projects_dir),
+                 "--interval", "0.5"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("started claude-code-watcher", start.stdout)
+
+            st1 = subprocess.run(
+                [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertTrue(st1.stdout.strip().startswith("running (pid "))
+        finally:
+            stop = subprocess.run(
+                [sys.executable, str(CLAUDE_WATCHER_BIN), "stop", "--board", str(self.board)],
+                capture_output=True, text=True, check=True,
+            )
+        self.assertIn("stopped claude-code-watcher", stop.stdout)
+        st2 = subprocess.run(
+            [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(st2.stdout.strip(), "stopped")
+
+
+class CodexWatcherTest(_BoardFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_board()
+        self.sessions_dir = self.ws / "codex_sessions"
+        self.day_dir = self.sessions_dir / "2026" / "12" / "06"
+        self.day_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        self._teardown_board()
+
+    def test_codex_watcher_rollouts_meta_fallback_and_read_only(self):
+        batch = "20261206-1110"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=EX-IDEA-017; B=BUG-10",
+            sid_env={"CODEX_SESSION_ID": "cx_lead"},
+        )
+        self._run_board("A=r", "--session", "A", "cx_a", sid_env={"CODEX_SESSION_ID": "cx_lead"})
+        self._run_board("B=r", "--session", "B", "cx_b", sid_env={"CODEX_SESSION_ID": "cx_lead"})
+
+        # Session A: standard rollout filename containing sid, apply_patch + token_count
+        rollout_a = self.day_dir / "rollout-2026-12-06T10-00-00-cx_a.jsonl"
+        rollout_a.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "session_meta", "timestamp": "2026-12-06T10:00:00Z", "payload": {"id": "cx_a"}},
+            {
+                "type": "event_msg", "timestamp": "2026-12-06T10:00:01Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 60000, "cached_input_tokens": 50000, "output_tokens": 200, "reasoning_output_tokens": 50},
+                        "last_token_usage": {"input_tokens": 60000, "cached_input_tokens": 50000, "output_tokens": 200, "reasoning_output_tokens": 50},
+                    },
+                },
+            },
+            # Duplicate snapshot should not add an extra step
+            {
+                "type": "event_msg", "timestamp": "2026-12-06T10:00:02Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 60000, "cached_input_tokens": 50000, "output_tokens": 200, "reasoning_output_tokens": 50},
+                        "last_token_usage": {"input_tokens": 60000, "cached_input_tokens": 50000, "output_tokens": 200, "reasoning_output_tokens": 50},
+                    },
+                },
+            },
+            {
+                "type": "event_msg", "timestamp": "2026-12-06T10:00:03Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {"input_tokens": 95000, "cached_input_tokens": 55000, "output_tokens": 500, "reasoning_output_tokens": 120},
+                        "last_token_usage": {"input_tokens": 35000, "cached_input_tokens": 5000, "output_tokens": 300, "reasoning_output_tokens": 70},
+                    },
+                },
+            },
+            {
+                "type": "response_item", "timestamp": "2026-12-06T10:00:04Z",
+                "payload": {
+                    "type": "custom_tool_call",
+                    "call_id": "call_1",
+                    "name": "apply_patch",
+                    "input": "*** Begin Patch\n*** Update File: /secret/dir/codex_watcher.py\n-PASSWORD=123\n+PASSWORD=456\n*** End Patch\n",
+                },
+            },
+        ]) + "\n")
+
+        # Session B: filename does NOT include sid -> discovered via session_meta header
+        rollout_b = self.day_dir / "rollout-2026-12-06T10-05-00-opaque.jsonl"
+        rollout_b.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "session_meta", "timestamp": "2026-12-06T10:05:00Z", "payload": {"id": "cx_b"}},
+            {"type": "event_msg", "timestamp": "2026-12-06T10:05:02Z", "payload": {"type": "turn_aborted"}},
+        ]) + "\n")
+
+        os.chmod(rollout_a, 0o444)
+        os.chmod(rollout_b, 0o444)
+        os.chmod(self.day_dir, 0o555)
+
+        subprocess.run(
+            [sys.executable, str(CODEX_WATCHER_BIN), "run", "--once",
+             "--board", str(self.board), "--sessions", str(self.sessions_dir)],
+            capture_output=True, text=True, check=True,
+        )
+
+        doc = self._batch_doc(batch)
+        lanes = self._lanes(batch)
+        self.assertEqual(lanes["A"]["activity"], "editing codex_watcher.py")
+        self.assertNotIn("PASSWORD", lanes["A"]["activity"])
+        self.assertEqual(lanes["B"]["activity"], "session aborted")
+
+        # OpenAI total_token_usage: input=95000, cached=55000 -> uncached in=40000
+        ua = doc["usage"]["cx_a"]
+        self.assertEqual(ua["in"], 40000)
+        self.assertEqual(ua["out"], 500)
+        self.assertEqual(ua["cache"], 55000)
+        self.assertEqual(ua["reasoning"], 120)
+        self.assertEqual(ua["peak_ctx"], 60000)
+        self.assertEqual(ua["cache_drops"], 1)
+        self.assertEqual(ua["cold_in"], 30000)
+        self.assertEqual(ua["steps"], 2)
+
+    def test_codex_watcher_handles_function_call_errors_and_task_complete(self):
+        mod = _load_module("codex_watcher_under_test", CODEX_WATCHER_BIN)
+        p = self.day_dir / "rollout-cx_err.jsonl"
+        p.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "response_item", "timestamp": "2026-12-06T10:00:01Z",
+             "payload": {"type": "function_call", "call_id": "c1", "name": "exec_command",
+                         "arguments": json.dumps({"cmd": "SECRET=1 pytest -q"})}},
+            {"type": "response_item", "timestamp": "2026-12-06T10:00:02Z",
+             "payload": {"type": "function_call_output", "call_id": "c1",
+                         "output": json.dumps({"output": "SECRET=1 fail", "metadata": {"exit_code": 1}})}},
+        ]) + "\n")
+        snap = mod.parse_rollout(p)
+        self.assertEqual(snap["activity"], "running tests (error)")
+        self.assertNotIn("SECRET", snap["activity"])
+
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "event_msg", "timestamp": "2026-12-06T10:00:03Z",
+                "payload": {"type": "task_complete"},
+            }) + "\n")
+        snap2 = mod.parse_rollout(p)
+        self.assertEqual(snap2["activity"], "finished turn (awaiting lead)")
+
+
+class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_board()
+        self.batch = "20261206-1120"
+        self._run_board(
+            "init", "--batch", self.batch, "--repo", "app",
+            "--lanes", "A=EX-IDEA-017; B=BUG-99",
+            sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"},
+        )
+        self._run_board("A=r", "--session", "A", "hook_a", sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"})
+        self._run_board("B=r", "--session", "B", "hook_b", sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"})
+
+    def tearDown(self):
+        self._teardown_board()
+
+    def test_ingest_claude_code_hook_stdin_and_session_lock(self):
+        payload = json.dumps({
+            "session_id": "hook_a",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "SECRET_TOKEN=xyz python3 -m unittest discover -s tests"},
+        })
+        r = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest", "--board", str(self.board)],
+            input=payload, capture_output=True, text=True, check=True,
+        )
+        self.assertIn("ingested 1 pulse(s), 0 usage(s)", r.stdout)
+        lane_a = self._lanes(self.batch)["A"]
+        self.assertEqual(lane_a["activity"], "running tests")
+        self.assertNotIn("SECRET_TOKEN", lane_a["activity"])
+
+        # Mismatched session attempting to target lane B must be rejected by board lock
+        bad = json.dumps({
+            "session_id": "hook_a",
+            "batch": self.batch,
+            "lane": "B",
+            "activity": "hijack attempt",
+        })
+        r2 = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest", "--board", str(self.board)],
+            input=bad, capture_output=True, text=True, check=True,
+        )
+        self.assertIn("ingested 0 pulse(s), 0 usage(s)", r2.stdout)
+        self.assertNotIn("activity", self._lanes(self.batch)["B"])
+
+    def test_ingest_ndjson_file_with_usage_and_activity_cap(self):
+        ndjson_path = self.ws / "events.jsonl"
+        long_act = "   custom\nmilestone   " + ("a" * 200)
+        ndjson_path.write_text("\n".join([
+            json.dumps({
+                "session_id": "hook_a",
+                "hook_event_name": "PostToolUseFailure",
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "/tmp/x/app.py"},
+            }),
+            json.dumps({
+                "session_id": "hook_b",
+                "activity": long_act,
+                "usage": {"in": 1500, "out": 250, "cache": 9000, "reasoning": 40},
+                "metrics": {"peak_ctx": 10500, "cache_drops": 0, "cold_in": 0, "steps": 2},
+            }),
+        ]) + "\n")
+        os.chmod(ndjson_path, 0o444)
+
+        r = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest",
+             "--board", str(self.board), "--file", str(ndjson_path)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("ingested 2 pulse(s), 1 usage(s)", r.stdout)
+        lanes = self._lanes(self.batch)
+        self.assertEqual(lanes["A"]["activity"], "editing app.py (error)")
+        self.assertEqual(len(lanes["B"]["activity"]), 160)
+        self.assertTrue(lanes["B"]["activity"].startswith("custom milestone "))
+        ub = self._batch_doc(self.batch)["usage"]["hook_b"]
+        self.assertEqual(ub["in"], 1500)
+        self.assertEqual(ub["out"], 250)
+        self.assertEqual(ub["cache"], 9000)
+        self.assertEqual(ub["reasoning"], 40)
+        self.assertEqual(ub["peak_ctx"], 10500)
+        self.assertEqual(ub["steps"], 2)
+
+    def test_webhook_server_loopback_validation_and_http_handling(self):
+        # Non-loopback host rejected via CLI (exit 2)
+        bad_cli = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "serve",
+             "--board", str(self.board), "--host", "0.0.0.0", "--port", "0"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(bad_cli.returncode, 2)
+
+        mod = _load_module("hook_adapter_under_test", HOOK_ADAPTER_BIN)
+        with self.assertRaises(ValueError):
+            mod.make_webhook_server("0.0.0.0", 0, self.board, self.state)
+
+        server = mod.make_webhook_server("127.0.0.1", 0, self.board, self.state)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{port}/hook"
+
+            # Valid NDJSON POST
+            body = "\n".join([
+                json.dumps({"session_id": "hook_a", "hook_event_name": "Stop"}),
+                json.dumps({"session_id": "hook_a", "tokens": {"input_tokens": 500, "output_tokens": 60}}),
+            ]).encode("utf-8")
+            req = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"Content-Type": "application/x-ndjson"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(data, {"ok": True, "pulses": 1, "usages": 1})
+
+            self.assertEqual(self._lanes(self.batch)["A"]["activity"], "finished turn (awaiting lead)")
+            self.assertEqual(self._batch_doc(self.batch)["usage"]["hook_a"]["in"], 500)
+
+            # Invalid JSON -> 400
+            req_bad = urllib.request.Request(url, data=b"{not-json", method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+            ctx.exception.close()
+
+            # Oversized payload -> 413
+            req_big = urllib.request.Request(url, data=b"x" * (mod.MAX_BODY_BYTES + 10), method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_big, timeout=5)
+            self.assertEqual(ctx.exception.code, 413)
+            ctx.exception.close()
+
+            # GET -> 405
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url, timeout=5)
+            self.assertEqual(ctx.exception.code, 405)
+            ctx.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

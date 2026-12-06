@@ -14,129 +14,58 @@ Usage:
   opencode_watcher.py run    [--once] [--board PATH] [--db PATH] [--interval SEC]
 """
 import json
-import os
 import pathlib
-import re
-import signal
 import sqlite3
-import subprocess
 import sys
 import time
 
-DEFAULT_DB = pathlib.Path.home() / ".local/share/opencode/opencode.db"
-TERMINAL_STATES = frozenset({"d", "e", "x"})
-STALE_MS = 12 * 3600 * 1000
-RECENT_DONE_MS = 10 * 60 * 1000
-RELAUNCH_GRACE_MS = 60_000
-HEARTBEAT_REFRESH_SEC = 30.0
-CACHE_DROP_RATIO = 0.7
-BLOCKED_DIRS = frozenset({"briefs", "worktrees", "__pycache__"})
+_ADAPTERS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _ADAPTERS_DIR not in sys.path:
+    sys.path.insert(0, _ADAPTERS_DIR)
 
-SHELL_PATTERNS = (
-    (re.compile(r"\b(pytest|unittest|vitest|jest|cargo\s+test|go\s+test)\b"), "running tests"),
-    (re.compile(r"\b(ruff|ratchet|lint-imports|gitleaks|mypy|flake8|eslint|pre-commit)\b"), "running lint gate"),
-    (re.compile(r"\bgit\b[^\n]*\bcommit\b"), "committing changes"),
-    (re.compile(r"\bgit\b[^\n]*\bmerge\b"), "merging branch"),
-    (re.compile(r"\bgit\b[^\n]*\b(diff|log|status|show|rev-parse)\b"), "inspecting git"),
-    (re.compile(r"\bregister_locate\b"), "locating issue notes"),
+import _common  # noqa: E402
+from _common import (  # noqa: E402
+    BLOCKED_DIRS,
+    CACHE_DROP_RATIO,
+    HEARTBEAT_REFRESH_SEC,
+    RECENT_DONE_MS,
+    SHELL_PATTERNS,
+    STALE_MS,
+    TERMINAL_STATES,
+    _basename,
+    _last_state_transition_ms,
+    _load_sessions_map,
+    classify_tool,
+    clean_env as _clean_env,
+    collect_targets,
+    compute_step_metrics,
+    rekey_session,
+    send_pulse,
+    send_usage,
+    should_emit_pulse,
 )
+
+PROG = "opencode-watcher"
+PID_NAME = ".opencode-watcher.pid"
+SCRIPT_MARKER = "opencode_watcher"
+DEFAULT_DB = pathlib.Path.home() / ".local/share/opencode/opencode.db"
+RELAUNCH_GRACE_MS = 60_000
 
 
 def die(msg):
-    print(f"opencode-watcher: {msg}", file=sys.stderr)
-    sys.exit(2)
+    _common.die(msg, prog=PROG)
 
 
 def resolve_board_and_state(board_arg=None):
-    if board_arg:
-        board_bin = pathlib.Path(board_arg).expanduser()
-    elif os.environ.get("AGENT_BOARD_DIR") or os.environ.get("BOARD_DIR"):
-        state = pathlib.Path(os.environ.get("AGENT_BOARD_DIR") or os.environ["BOARD_DIR"]).expanduser().resolve()
-        cand = state / "board"
-        board_bin = cand if cand.exists() else (pathlib.Path(__file__).resolve().parent.parent / "board")
-        return board_bin, state
-    else:
-        cwd = pathlib.Path.cwd()
-        found = None
-        for base in (cwd, *cwd.parents):
-            cand = base / ".team-status" / "board"
-            if cand.exists():
-                found = cand
-                break
-        if found is None:
-            die("could not locate .team-status/board; pass --board /path/to/.team-status/board")
-        board_bin = found
-    state = pathlib.Path(os.path.abspath(str(board_bin))).parent
-    if not board_bin.exists():
-        die(f"board binary not found at {board_bin}")
-    return board_bin, state
+    return _common.resolve_board_and_state(board_arg, prog=PROG)
 
 
 def _pid_file(state_dir):
-    return state_dir / ".opencode-watcher.pid"
+    return _common.pid_file(state_dir, PID_NAME)
 
 
 def _is_watcher_pid(pid):
-    proc_cmd = pathlib.Path(f"/proc/{pid}/cmdline")
-    if proc_cmd.exists():
-        try:
-            cmdline = proc_cmd.read_bytes().decode("utf-8", "ignore")
-        except OSError:
-            return False
-    else:
-        try:
-            r = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
-                               capture_output=True, text=True, timeout=2)
-            if r.returncode != 0:
-                return False
-            cmdline = r.stdout
-        except (OSError, subprocess.SubprocessError):
-            return False
-    return "opencode_watcher" in cmdline and "run" in cmdline
-
-
-def _basename(path_val):
-    if not path_val or not isinstance(path_val, str):
-        return ""
-    name = pathlib.PurePosixPath(path_val.replace("\\", "/")).name
-    return name[:48] if name else ""
-
-
-def classify_tool(tool_name, tool_input, tool_status=""):
-    tool = (tool_name or "").lower()
-    inp = tool_input if isinstance(tool_input, dict) else {}
-
-    if tool in ("edit", "write", "patch", "apply_patch"):
-        target = _basename(inp.get("filePath") or inp.get("path") or inp.get("file"))
-        label = f"editing {target}" if target else "editing files"
-    elif tool in ("read", "view"):
-        target = _basename(inp.get("filePath") or inp.get("path") or inp.get("file"))
-        label = f"reading {target}" if target else "reading files"
-    elif tool in ("grep", "glob", "search", "find"):
-        label = "searching codebase"
-    elif tool == "skill":
-        label = "loading skill"
-    elif tool in ("subagent", "task"):
-        label = "delegating subagent"
-    elif tool == "question":
-        label = "waiting on question"
-    elif tool == "execute":
-        label = "running script"
-    elif tool in ("shell", "bash"):
-        cmd = str(inp.get("command") or "")
-        label = "running shell"
-        for pat, desc in SHELL_PATTERNS:
-            if pat.search(cmd):
-                label = desc
-                break
-    elif tool:
-        label = f"running {tool}"
-    else:
-        label = "working"
-
-    if tool_status == "error":
-        label += " (error)"
-    return label
+    return _common.is_adapter_pid(pid, SCRIPT_MARKER, subcommand="run")
 
 
 def classify_session(sess_row, part_row):
@@ -177,98 +106,6 @@ def classify_session(sess_row, part_row):
     if ptype == "text":
         return "writing response", False, max(time_upd, part_upd)
     return "working", False, max(time_upd, part_upd)
-
-
-def _load_sessions_map(state_dir):
-    try:
-        raw = json.loads((state_dir / "sessions.json").read_text())
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _last_state_transition_ms(lane):
-    """Return the newest board state transition for a lane (0 if it never reopened).
-
-    Only events carrying `from` are transitions; init and pulse/decision events do not.
-    """
-    last = 0
-    for ev in lane.get("history") or []:
-        if not isinstance(ev, dict) or not ev.get("from"):
-            continue
-        try:
-            at = int(ev.get("at") or 0)
-        except (TypeError, ValueError):
-            continue
-        last = max(last, at)
-    return last
-
-
-def collect_targets(state_dir):
-    """Return (pulse_targets, usage_targets, existing_usage, batch_meta) across active & recently done runs."""
-    now_ms = int(time.time() * 1000)
-    sess_by_batch = {}
-    for sid, bid in _load_sessions_map(state_dir).items():
-        sess_by_batch.setdefault(bid, []).append(sid)
-
-    pulse_targets = []
-    usage_targets = []
-    existing_usage = {}
-    batch_meta = {}
-    try:
-        entries = list(state_dir.iterdir())
-    except OSError:
-        return pulse_targets, usage_targets, existing_usage, batch_meta
-
-    for entry in entries:
-        if not entry.is_dir() or entry.name.startswith(".") or entry.name in BLOCKED_DIRS:
-            continue
-        sp = entry / "status.json"
-        if not sp.is_file():
-            continue
-        try:
-            doc = json.loads(sp.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(doc, dict):
-            continue
-        ts = doc.get("ts") or 0
-        done = bool(doc.get("done"))
-        is_live = (not done) and ((now_ms - ts) < STALE_MS)
-        is_recent_done = done and ((now_ms - ts) < RECENT_DONE_MS)
-        if not is_live and not is_recent_done:
-            continue
-
-        bid = doc.get("batch") or entry.name
-        lead_sids = list(sess_by_batch.get(bid, []))
-        smap = {}
-        for lsid in lead_sids:
-            smap[lsid] = "LEAD"
-        for lane in doc.get("lanes") or []:
-            lid = lane.get("id", "")
-            for ev in lane.get("history") or []:
-                ch = ev.get("changes")
-                if isinstance(ch, dict) and ch.get("session"):
-                    smap[ch["session"]] = lid
-            sid = (lane.get("session") or "").strip()
-            if sid:
-                smap[sid] = lid
-                if is_live and lane.get("state") not in TERMINAL_STATES:
-                    pulse_targets.append((bid, lid, sid, _last_state_transition_ms(lane)))
-        for sid, lid in smap.items():
-            usage_targets.append((bid, lid, sid))
-        batch_meta[bid] = {"leads": lead_sids, "recorded": set(smap.keys())}
-        usage_doc = doc.get("usage")
-        if isinstance(usage_doc, dict):
-            for sid, rec in usage_doc.items():
-                if isinstance(rec, dict):
-                    existing_usage[(bid, sid)] = (
-                        int(rec.get("in") or 0),
-                        int(rec.get("out") or 0),
-                        int(rec.get("cache") or 0),
-                        int(rec.get("reasoning") or 0),
-                    )
-    return pulse_targets, usage_targets, existing_usage, batch_meta
 
 
 def query_sessions(db_path, session_ids, part_sids=None):
@@ -370,8 +207,7 @@ def query_step_metrics(db_path, session_ids):
         cur = conn.cursor()
         out = {}
         for sid in session_ids:
-            peak_ctx = cache_drops = cold_in = steps = 0
-            prev_ctx = 0
+            step_pairs = []
             rows = cur.execute(
                 "SELECT data FROM session_message "
                 "WHERE session_id = ? AND type = 'assistant' ORDER BY seq",
@@ -392,75 +228,15 @@ def query_step_metrics(db_path, session_ids):
                     cr = int(cache.get("read") or 0)
                 except (ValueError, TypeError, AttributeError):
                     continue
-                ctx = inp + cr
-                peak_ctx = max(peak_ctx, ctx)
-                steps += 1
-                if prev_ctx > 0 and cr < CACHE_DROP_RATIO * prev_ctx:
-                    cache_drops += 1
-                    cold_in += max(0, min(prev_ctx, ctx) - cr)
-                prev_ctx = ctx
-            if steps:
-                out[sid] = {
-                    "peak_ctx": peak_ctx,
-                    "cache_drops": cache_drops,
-                    "cold_in": cold_in,
-                    "steps": steps,
-                }
+                step_pairs.append((inp, cr))
+            metrics = compute_step_metrics(step_pairs)
+            if metrics:
+                out[sid] = metrics
         return out
     except sqlite3.Error:
         return {}
     finally:
         conn.close()
-
-
-def _clean_env(state_dir):
-    env = {
-        k: v for k, v in os.environ.items()
-        if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
-                     "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "BOARD_BATCH")
-    }
-    env["AGENT_BOARD_DIR"] = str(state_dir)
-    return env
-
-
-def send_pulse(board_bin, state_dir, batch, lane, sid, activity):
-    subprocess.run(
-        [sys.executable, str(board_bin), "pulse",
-         "--batch", batch, "--lane", lane, "--session", sid, activity],
-        env=_clean_env(state_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-    )
-
-
-def rekey_session(board_bin, state_dir, batch, lane, sid):
-    """Ask the board CLI to repoint a lane at a relaunched child (atomic under the board lock)."""
-    try:
-        r = subprocess.run(
-            [sys.executable, str(board_bin), "--batch", batch, "--session", lane, sid],
-            env=_clean_env(state_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0
-
-
-def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cache, tok_reasoning,
-               metrics=None):
-    cmd = [
-        sys.executable, str(board_bin), "usage",
-        "--batch", batch, "--lane", lane, "--session", sid,
-        "--in", str(tok_in), "--out", str(tok_out),
-        "--cache", str(tok_cache), "--reasoning", str(tok_reasoning),
-    ]
-    if metrics:
-        for name in ("peak_ctx", "cache_drops", "cold_in", "steps"):
-            val = metrics.get(name)
-            if val is not None:
-                cmd.extend(["--" + name.replace("_", "-"), str(val)])
-    subprocess.run(
-        cmd,
-        env=_clean_env(state_dir), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
-    )
 
 
 def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
@@ -519,17 +295,7 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
         key = (bid, lid, sid)
         active_keys.add(key)
         activity, is_running, db_upd = classify_session(*row_pair)
-        prev = cache.get(key)
-        should_send = False
-        if prev is None:
-            should_send = True
-        else:
-            prev_act, prev_upd, prev_mono = prev
-            if activity != prev_act:
-                should_send = True
-            elif (now_mono - prev_mono) >= HEARTBEAT_REFRESH_SEC and (db_upd > prev_upd or is_running):
-                should_send = True
-        if should_send:
+        if should_emit_pulse(cache.get(key), activity, db_upd, is_running, now_mono):
             send_pulse(board_bin, state_dir, bid, lid, sid, activity)
             cache[key] = (activity, db_upd, now_mono)
             sent += 1
@@ -577,23 +343,10 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
 
 
 def parse_common(args):
-    opts = {"board": None, "db": str(DEFAULT_DB), "interval": 2.0, "once": False}
-    i = 0
-    while i < len(args):
-        if args[i] == "--once":
-            opts["once"] = True
-            i += 1
-        elif args[i] == "--board" and i + 1 < len(args):
-            opts["board"] = args[i + 1]
-            i += 2
-        elif args[i] == "--db" and i + 1 < len(args):
-            opts["db"] = args[i + 1]
-            i += 2
-        elif args[i] == "--interval" and i + 1 < len(args):
-            opts["interval"] = max(0.5, float(args[i + 1]))
-            i += 2
-        else:
-            die(f"unknown argument {args[i]!r}")
+    opts = _common.parse_watcher_args(
+        args, source_flag="--db", source_default=DEFAULT_DB, prog=PROG
+    )
+    opts["db"] = opts.pop("source")
     return opts
 
 
@@ -607,88 +360,33 @@ def cmd_run(args):
         n = poll_once(board_bin, state_dir, db_path, cache, usage_cache)
         print(f"updated {n} item(s)")
         return
-
-    pid_file = _pid_file(state_dir)
-    pid_file.write_text(f"{os.getpid()}\n")
-
-    def _stop(_sig, _frame):
-        raise SystemExit(0)
-
-    signal.signal(signal.SIGTERM, _stop)
-    signal.signal(signal.SIGINT, _stop)
-    try:
-        while True:
-            poll_once(board_bin, state_dir, db_path, cache, usage_cache)
-            time.sleep(opts["interval"])
-    finally:
-        try:
-            if pid_file.exists() and pid_file.read_text().strip() == str(os.getpid()):
-                pid_file.unlink()
-        except OSError:
-            pass
+    _common.run_daemon_loop(
+        state_dir, PID_NAME,
+        lambda: poll_once(board_bin, state_dir, db_path, cache, usage_cache),
+        opts["interval"],
+    )
 
 
 def cmd_start(args):
     opts = parse_common(args)
     board_bin, state_dir = resolve_board_and_state(opts["board"])
-    pid_file = _pid_file(state_dir)
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().strip())
-            if _is_watcher_pid(pid):
-                print(f"opencode-watcher already running (pid {pid})")
-                return
-        except ValueError:
-            pass
-    proc = subprocess.Popen(
-        [sys.executable, str(pathlib.Path(__file__).resolve()), "run",
-         "--board", str(board_bin), "--db", opts["db"], "--interval", str(opts["interval"])],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    _common.start_daemon(
+        __file__, state_dir, PID_NAME, SCRIPT_MARKER, PROG,
+        ["--board", str(board_bin), "--db", opts["db"], "--interval", str(opts["interval"])],
+        subcommand="run",
     )
-    for _ in range(20):
-        if pid_file.exists() and pid_file.read_text().strip() == str(proc.pid):
-            break
-        time.sleep(0.05)
-    print(f"started opencode-watcher (pid {proc.pid})")
 
 
 def cmd_stop(args):
     opts = parse_common(args)
     _, state_dir = resolve_board_and_state(opts["board"])
-    pid_file = _pid_file(state_dir)
-    stopped = False
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().strip())
-            if _is_watcher_pid(pid):
-                os.kill(pid, signal.SIGTERM)
-                for _ in range(30):
-                    if not _is_watcher_pid(pid):
-                        break
-                    time.sleep(0.05)
-                stopped = True
-        except (ValueError, OSError):
-            pass
-        try:
-            pid_file.unlink()
-        except OSError:
-            pass
-    print("stopped opencode-watcher" if stopped else "no opencode-watcher running")
+    _common.stop_daemon(state_dir, PID_NAME, SCRIPT_MARKER, PROG, subcommand="run")
 
 
 def cmd_status(args):
     opts = parse_common(args)
     _, state_dir = resolve_board_and_state(opts["board"])
-    pid_file = _pid_file(state_dir)
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().strip())
-            if _is_watcher_pid(pid):
-                print(f"running (pid {pid})")
-                return
-        except ValueError:
-            pass
-    print("stopped")
+    _common.status_daemon(state_dir, PID_NAME, SCRIPT_MARKER, subcommand="run")
 
 
 def main(argv):

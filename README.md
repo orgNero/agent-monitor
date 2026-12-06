@@ -26,8 +26,9 @@ Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime
 ├── board                         # CLI + hardened HTTP server (stdlib Python 3)
 ├── index.html                    # Workspace Monitor + Single-Run Board UI
 ├── brief.html                    # Read-only brief viewer
+├── adapters/                     # Zero-token harness watchers & hook adapter
 ├── README.md
-└── tests/test_board.py
+└── tests/                        # Stdlib unittest suite
 
 <workspace>/.team-status/         # runtime state only (not a git repo)
 ├── board -> ~/repos/agent-board/board
@@ -207,28 +208,55 @@ Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagent
 - **Session-locked:** only succeeds when the session ID matches `lane.session`; rejects mismatches, terminal lanes (`d`/`e`/`x`), and completed runs.
 - **Non-intrusive:** updates `activity` + `heartbeat_at` (displayed under the state badge with staleness warning at `≥5m`) and appends deduplicated, bounded `pulse` entries (last 25) to lane history; cleared automatically when the parent transitions state or reassigns the lane.
 
-#### OpenCode Zero-Token Adapter (`adapters/opencode_watcher.py`)
+#### Zero-Token Harness Adapters (`adapters/`)
 
-For OpenCode users who want live mid-run subagent pulses with **zero prompt changes and zero agent tokens**, run the read-only SQLite watcher alongside the board server:
+All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt changes, open source logs/DBs strictly read-only, never emit file contents or credentials, and delegate session-lock and lane-ownership enforcement to `board pulse` / `board usage` (sharing `adapters/_common.py`):
 
-```bash
-# Start background watcher (reads ~/.local/share/opencode/opencode.db read-only)
-/path/to/agent-board/adapters/opencode_watcher.py start --board <workspace>/.team-status/board
+- **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
+  ```bash
+  /path/to/agent-board/adapters/opencode_watcher.py start  --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/opencode_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/opencode_watcher.py stop   --board <workspace>/.team-status/board
+  ```
+  Polls active, non-terminal lanes with a recorded `session`, classifies tool calls into short secret-free milestones (`reading <file>`, `editing <file>`, `running tests`, `running lint gate`, `thinking`, `session error`), feeds them through `board pulse`, and syncs live `in` / `out` / `cache` / `reasoning` tokens plus cache-health metrics via `board usage`.
 
-# Check status or stop
-/path/to/agent-board/adapters/opencode_watcher.py status --board <workspace>/.team-status/board
-/path/to/agent-board/adapters/opencode_watcher.py stop   --board <workspace>/.team-status/board
-```
+  Tracking is **session-keyed**, so a relaunched subagent must be recorded on its lane with `--session` (`board ... --session <lane> <child-sid>`); a bare state update cannot pick up the new child. As a narrow self-heal, when a lane is reopened after its recorded session went idle and exactly one unrecorded child of the batch lead started after that transition, the watcher adopts that child (rekeying through the board CLI, so it stays atomic and audited). Ambiguous cases — zero or several candidates, a still-busy recorded session, or a session already named by any lane in the batch — are left untouched and never rekeyed.
 
-It polls only active, non-terminal lanes that have a `session` recorded, classifies tool calls into short secret-free milestones (`reading <file>`, `editing <file>`, `running tests`, `running lint gate`, `thinking`, `session error`), feeds them through `board pulse`, and syncs live `in` / `out` / `cache` / `reasoning` token counts via `board usage`.
+- **Claude Code (`adapters/claude_code_watcher.py`)** — read-only JSONL transcript watcher for `~/.claude/projects/<project>/<session-id>.jsonl`:
+  ```bash
+  /path/to/agent-board/adapters/claude_code_watcher.py start  --board <workspace>/.team-status/board [--projects ~/.claude/projects]
+  /path/to/agent-board/adapters/claude_code_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/claude_code_watcher.py stop   --board <workspace>/.team-status/board
+  ```
+  Deduplicates multi-block assistant messages by `message.id`, maps Anthropic `input_tokens` + `cache_creation_input_tokens` (uncached `in`) and `cache_read_input_tokens` (`cache`), and derives per-step cache-health metrics (`peak_ctx`, `cache_drops`, `cold_in`, `steps`).
 
-Tracking is **session-keyed**, so a relaunched subagent must be recorded on its lane with `--session` (`board ... --session <lane> <child-sid>`); a bare state update cannot pick up the new child. As a narrow self-heal, when a lane is reopened after its recorded session went idle and exactly one unrecorded child of the batch lead started after that transition, the watcher adopts that child (rekeying through the board CLI, so it stays atomic and audited). Ambiguous cases — zero or several candidates, a still-busy recorded session, or a session already named by any lane in the batch — are left untouched and never rekeyed.
+- **Codex CLI (`adapters/codex_watcher.py`)** — read-only JSONL rollout watcher for `~/.codex/sessions/YYYY/MM/DD/rollout-*-<session-id>.jsonl`:
+  ```bash
+  /path/to/agent-board/adapters/codex_watcher.py start  --board <workspace>/.team-status/board [--sessions ~/.codex/sessions]
+  /path/to/agent-board/adapters/codex_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/codex_watcher.py stop   --board <workspace>/.team-status/board
+  ```
+  Locates rollouts by filename or `session_meta` header, classifies `function_call` / `custom_tool_call` / `apply_patch` (basename only) / `reasoning` / `task_complete` / `turn_aborted` / `error`, and maps `token_count` events (`in = input_tokens - cached_input_tokens`, `cache = cached_input_tokens`, `reasoning = reasoning_output_tokens`) plus per-step cache metrics.
+
+- **Generic Hooks & Loopback Webhook (`adapters/hook_adapter.py`)** — maps JSON objects or JSON-lines (NDJSON) from stdin, a read-only file, or a loopback-only HTTP webhook to `board pulse` and `board usage`:
+  ```bash
+  # One-shot stdin ingest (works directly as a Claude Code PreToolUse / PostToolUse / Stop hook)
+  /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board
+
+  # Read-only JSON-lines file ingest
+  /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board --file events.jsonl
+
+  # Hardened loopback-only webhook (127.0.0.1 / localhost / ::1 only; POST / or /hook; 64 KiB cap)
+  /path/to/agent-board/adapters/hook_adapter.py start  --board <workspace>/.team-status/board --port 8765
+  /path/to/agent-board/adapters/hook_adapter.py status --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/hook_adapter.py stop   --board <workspace>/.team-status/board
+  ```
 
 ### 6. Token Usage Tracking (`in / out`)
 
 `agent-board` tracks cumulative input/output (plus optional cache-read and reasoning) tokens per session, rolling them up per lane (summing across brief-writer + implementer + fix passes without double-counting), per run, and across active runs on the Workspace Monitor.
 
-> **Harness-agnosticism note:** The `board usage` / `board pulse --tokens-*` CLI, `status.json` schema, and dashboard UI are **harness-agnostic**. However, **automatic zero-token collection is NOT harness-agnostic** — it currently ships only for **OpenCode** via `adapters/opencode_watcher.py` (which reads `session_v2.tokens_*` from OpenCode's local SQLite DB). Other harnesses (Claude Code, Codex, custom orchestrators) must call `board usage` from their own hook or log parser to populate token counts.
+> **Harness-agnosticism note:** The `board usage` / `board pulse --tokens-*` CLI, `status.json` schema, and dashboard UI are **harness-agnostic**. Automatic zero-token collection ships out of the box for **OpenCode** (`adapters/opencode_watcher.py`), **Claude Code** (`adapters/claude_code_watcher.py`), **Codex CLI** (`adapters/codex_watcher.py`), and any harness emitting JSON-lines or local webhook events (`adapters/hook_adapter.py`). Custom orchestrators can also call `board usage` directly.
 
 ```bash
 # Push token totals for any session belonging to a batch (child lane or LEAD)

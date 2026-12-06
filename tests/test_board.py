@@ -299,6 +299,64 @@ class AgentBoardTest(unittest.TestCase):
         finally:
             ctx.exception.close()
 
+    def test_health_cli_stopped_server_and_broken_links(self):
+        (self.state / "briefs").symlink_to(self.ws / "missing-briefs-target")
+        r = self.run_board("health", "--json")
+        payload = json.loads(r.stdout)
+        self.assertFalse(payload["server"]["alive"])
+        self.assertIsNone(payload["server"]["pid"])
+        self.assertTrue(payload["links"]["briefs"]["broken"])
+        self.assertFalse(payload["lock"]["contended"])
+        self.assertEqual(len(payload["watchers"]), 5)
+        # Payload is path-free: no absolute out-of-tree path strings leak out
+        self.assertNotIn(str(self.ws), r.stdout)
+        self.assertNotIn(str(self.briefs), r.stdout)
+        r2 = self.run_board("health", "--bogus", expect=2)
+        self.assertIn("unknown health flag", r2.stderr)
+
+    def test_health_endpoint_served(self):
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "health smoke",
+            "--id", "agent-health", sid="ses_health",
+        )
+        r = self.run_board("monitor", sid="ses_health")
+        url = r.stdout.strip()
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        with urllib.request.urlopen(url + "health.json?t=1") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(data["server"]["alive"])
+        self.assertEqual(data["server"]["port"], int((self.state / "port").read_text().strip()))
+        self.assertTrue(data["server"]["listening"])
+        # Blocked paths keep returning 403 (endpoint must not widen access)
+        for blocked in ("sessions.json", "board"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + blocked)
+            try:
+                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
+            finally:
+                ctx.exception.close()
+
+    def test_health_lock_contention_reported(self):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl,sys,time; fh=open(sys.argv[1],'a+'); "
+             "fcntl.flock(fh, fcntl.LOCK_EX); time.sleep(30)",
+             str(self.state / ".lock")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: (holder.terminate(), holder.wait()))
+        contended = False
+        for _ in range(100):
+            r = self.run_board("health", "--json")
+            if json.loads(r.stdout)["lock"]["contended"]:
+                contended = True
+                break
+            time.sleep(0.05)
+        self.assertTrue(contended, "health should report lock.contended while flock is held")
+
     def test_stale_open_batch_warns_instead_of_blocking(self):
         stale_p = self.state / "20261201-1210" / "status.json"
         stale_p.parent.mkdir()

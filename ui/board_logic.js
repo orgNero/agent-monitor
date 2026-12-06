@@ -493,6 +493,43 @@ export function renderAlerts(dupItems, sharedRepos, repoOwners) {
   return alertHtml.join('');
 }
 
+export const HEALTH_POLL_STALE_MS = 120000;
+
+export function renderHealth(h, now = Date.now()) {
+  if (!h || typeof h !== 'object') {
+    return '<span class="dim">health unavailable</span>';
+  }
+  const parts = [];
+  const srv = h.server || {};
+  if (srv.alive) {
+    parts.push(`<span class="b s-active">server up${srv.port ? ' · :' + esc(srv.port) : ''}</span>`);
+  } else if (srv.pid) {
+    parts.push('<span class="warn-pill" title="stale pid file; fix with: board serve --restart">server stale pid file — board serve --restart</span>');
+  } else {
+    parts.push('<span class="warn-pill" title="fix with: board serve --restart">server not running — board serve --restart</span>');
+  }
+  for (const w of (Array.isArray(h.watchers) ? h.watchers : [])) {
+    const name = esc(w && w.name ? w.name : 'watcher');
+    if (!w || !w.running) {
+      parts.push(`<span class="warn-pill" title="fix with: ${esc(w && w.name ? w.name : 'watcher')} start">${name} stopped</span>`);
+    } else if (!w.last_poll_ms || (now - w.last_poll_ms) > HEALTH_POLL_STALE_MS) {
+      const age = w.last_poll_ms ? ' (' + esc(ago(w.last_poll_ms, now)) + ')' : '';
+      parts.push(`<span class="warn-pill">${name} last poll stale${age}</span>`);
+    }
+  }
+  if (h.lock && h.lock.contended) {
+    parts.push('<span class="warn-pill" title="a writer holds the board lock; state updates may block">lock contended</span>');
+  }
+  const links = h.links || {};
+  for (const key of ['briefs', 'worktrees']) {
+    const l = links[key];
+    if (l && l.broken) {
+      parts.push(`<span class="warn-pill" title="symlink target is missing; fix with: board serve --restart">${esc(key)} link broken</span>`);
+    }
+  }
+  return parts.join('');
+}
+
 export function renderDecisions(decisions) {
   const d = decisions || [];
   return d.length

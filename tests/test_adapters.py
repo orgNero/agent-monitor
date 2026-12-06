@@ -210,6 +210,26 @@ class AdapterCommonTest(unittest.TestCase):
             [sys.executable, str(BOARD_BIN), "pulse", "--session", "ses_1", "working"],
         )
 
+    def test_run_daemon_loop_writes_lastpoll(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = pathlib.Path(td)
+            pid_name = ".test-watcher.pid"
+            calls = {"n": 0}
+
+            def step_fn():
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    raise SystemExit(0)
+
+            with self.assertRaises(SystemExit):
+                c.run_daemon_loop(state_dir, pid_name, step_fn, 0.05)
+            lastpoll = state_dir / (pid_name + ".lastpoll")
+            self.assertTrue(lastpoll.exists(), "lastpoll file should be written after step_fn")
+            ts = int(lastpoll.read_text().strip())
+            self.assertLess(abs(int(time.time() * 1000) - ts), 10000)
+            self.assertFalse((state_dir / pid_name).exists(), "pid file should be cleaned up")
+
 
 class _BoardFixtureMixin:
     def _setup_board(self):

@@ -606,6 +606,10 @@ def run_daemon_loop(state_dir, pid_name, step_fn, interval):
     try:
         while True:
             step_fn()
+            try:
+                (state_dir / (pid_name + ".lastpoll")).write_text(str(int(time.time() * 1000)))
+            except OSError:
+                pass
             time.sleep(interval)
     finally:
         try:

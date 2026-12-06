@@ -14,7 +14,7 @@ import sys
 import time
 import urllib.parse
 
-from . import profile, state
+from . import health, profile, state
 
 STATIC_ASSETS = frozenset({
     "index.html",
@@ -200,6 +200,18 @@ class SafeBoardHandler(http.server.SimpleHTTPRequestHandler):
         return _is_path_allowed(parts, fs_path)
 
     def send_head(self):
+        if self._url_parts() == ["health.json"]:
+            # Synthetic read-only endpoint; never serves file contents, never mutates state.
+            try:
+                body = json.dumps(health.collect()).encode("utf-8")
+            except Exception:
+                self.send_error(500, "Internal Server Error")
+                return None
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return io.BytesIO(body)
         if not self._check_access():
             self.send_error(403, "Forbidden")
             return None

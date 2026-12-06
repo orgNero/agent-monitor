@@ -6,6 +6,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board monitor                                # start/reuse server, print workspace monitor URL
   board serve [--restart] [batch]              # start/reuse server, print batch URL
   board stop                                   # stop the board server
+  board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board check [--items "..."] [--repo R]       # check active runs & overlaps
   board index                                  # rebuild batches.json index
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
@@ -37,7 +38,7 @@ import os
 import sys
 import time
 
-from . import commands, profile, server, state, telemetry
+from . import commands, health, profile, server, state, telemetry
 
 
 def main(argv=None):
@@ -52,6 +53,8 @@ def main(argv=None):
         return server.cmd_serve(argv[1:])
     if argv[0] == "monitor":
         return server.cmd_monitor(argv[1:])
+    if argv[0] == "health":
+        return health.cmd_health(argv[1:])
     if argv[0] == "init":
         return commands.cmd_init(argv[1:])
     if argv[0] == "register":

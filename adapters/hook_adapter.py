@@ -11,7 +11,7 @@ Never logs payload bodies, file contents, or credentials; delegates session-lock
 and lane-ownership checks directly to `board pulse` and `board usage`.
 
 Usage:
-  hook_adapter.py ingest [--board PATH] [--batch B] [--lane L] [--session S] [--file PATH]
+  hook_adapter.py ingest [--board PATH] [--batch B] [--lane L] [--session S] [--file PATH] [--reply-json]
   hook_adapter.py serve  [--board PATH] [--host 127.0.0.1] [--port PORT]
   hook_adapter.py start  [--board PATH] [--host 127.0.0.1] [--port PORT]
   hook_adapter.py stop   [--board PATH]
@@ -101,21 +101,37 @@ def classify_hook_event(event):
     if not isinstance(event, dict):
         return None, None, None
 
-    hook_name = str(event.get("hook_event_name") or "").strip()
+    hook_name = str(
+        event.get("hook_event_name") or event.get("hookEventName") or ""
+    ).strip()
     hook_lower = hook_name.lower()
-    tool_name = event.get("tool_name") or event.get("tool") or ""
+
+    tool_call = event.get("toolCall") if isinstance(event.get("toolCall"), dict) else {}
+    tool_name = event.get("tool_name") or event.get("tool") or tool_call.get("name") or ""
 
     activity = None
     if tool_name:
         tool_input = event.get("tool_input")
         if tool_input is None:
             tool_input = event.get("input")
+        if tool_input is None and "args" in tool_call:
+            tool_input = tool_call.get("args")
         status = str(event.get("status") or "").strip().lower()
-        if hook_lower == "posttoolusefailure" or event.get("is_error") is True:
+        if (
+            hook_lower == "posttoolusefailure"
+            or event.get("is_error") is True
+            or bool(event.get("error"))
+        ):
             status = "error"
         activity = classify_tool(tool_name, tool_input, status)
     elif hook_lower in ("stop", "subagentstop"):
-        activity = "finished turn (awaiting lead)"
+        term = str(event.get("terminationReason") or "").strip().upper()
+        if event.get("error") or term == "ERROR":
+            activity = "session error"
+        elif term in ("USER_CANCELED", "USER_CANCELLED", "CANCELED", "CANCELLED"):
+            activity = "session aborted"
+        else:
+            activity = "finished turn (awaiting lead)"
     elif event.get("activity") or event.get("milestone"):
         raw_act = event.get("activity") or event.get("milestone")
         activity = normalize_activity(raw_act) or None
@@ -171,6 +187,7 @@ def process_event(event, board_bin, state_dir, *, default_batch=None,
         return 0, 0
     sid = str(
         event.get("session_id")
+        or event.get("conversationId")
         or event.get("session")
         or default_session
         or ""
@@ -276,11 +293,17 @@ def make_webhook_server(host, port, board_bin, state_dir):
 
 
 def _parse_ingest_args(args):
-    opts = {"board": None, "batch": None, "lane": None, "session": None, "file": None}
+    opts = {
+        "board": None, "batch": None, "lane": None,
+        "session": None, "file": None, "reply_json": False,
+    }
     i = 0
     while i < len(args):
         flag = args[i]
-        if flag in ("--board", "--batch", "--lane", "--session", "--file") and i + 1 < len(args):
+        if flag == "--reply-json":
+            opts["reply_json"] = True
+            i += 1
+        elif flag in ("--board", "--batch", "--lane", "--session", "--file") and i + 1 < len(args):
             opts[flag[2:]] = args[i + 1]
             i += 2
         else:
@@ -333,14 +356,31 @@ def cmd_ingest(args):
         text = sys.stdin.read()
 
     try:
-        pulses, usages = ingest_text(
-            text, board_bin, state_dir,
+        events = parse_payload_text(text)
+    except ValueError as exc:
+        _common.die(str(exc), prog=PROG)
+
+    pulses = 0
+    usages = 0
+    for ev in events:
+        p, u = process_event(
+            ev, board_bin, state_dir,
             default_batch=opts["batch"],
             default_lane=opts["lane"],
             default_session=default_session,
         )
-    except ValueError as exc:
-        _common.die(str(exc), prog=PROG)
+        pulses += p
+        usages += u
+
+    if opts["reply_json"]:
+        hook_name = ""
+        if len(events) == 1:
+            hook_name = str(
+                events[0].get("hookEventName") or events[0].get("hook_event_name") or ""
+            ).strip().lower()
+        reply = {"decision": "allow"} if hook_name == "pretooluse" else {}
+        print(json.dumps(reply))
+        return
     print(f"ingested {pulses} pulse(s), {usages} usage(s)")
 
 

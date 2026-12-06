@@ -41,7 +41,8 @@ class AgentBoardTest(unittest.TestCase):
         env = {
             k: v for k, v in os.environ.items()
             if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
-                         "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "BOARD_BATCH",
+                         "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
+                         "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_BOARD_DIR", "BOARD_DIR", "AGENT_BOARD_BRIEFS",
                          "BOARD_BRIEFS", "AGENT_BOARD_WORKTREES", "BOARD_WORKTREES",
                          "AGENT_BOARD_ITEM_REGEX")
@@ -231,6 +232,17 @@ class AgentBoardTest(unittest.TestCase):
         r = self.run_board(
             "--batch", "20261203-1100", "A=x",
             extra_env={"CODEX_SESSION_ID": "codex_xyz"}, expect=2,
+        )
+        self.assertIn("refusing to mutate", r.stderr)
+        # Antigravity conversation ID binds ownership identically
+        self.run_board(
+            "agent", "start", "--repo", "app", "--task", "ag task",
+            "--id", "agent-ag",
+            extra_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_conv_1"}, expect=0,
+        )
+        r = self.run_board(
+            "--batch", "20261203-1100", "A=x",
+            extra_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_conv_1"}, expect=2,
         )
         self.assertIn("refusing to mutate", r.stderr)
 

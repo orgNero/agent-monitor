@@ -83,6 +83,7 @@ SESSION_ENV_VARS = (
     "OPENCODE_SESSION_ID",
     "CLAUDE_SESSION_ID",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 )
 KINDS = {"team": "team", "ship": "ship", "agent": "agent", "solo": "agent", "loose": "agent"}
 STATIC_ASSETS = frozenset({"index.html", "brief.html"})

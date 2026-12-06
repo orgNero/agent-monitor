@@ -17,6 +17,7 @@ ADAPTERS_DIR = REPO_DIR / "adapters"
 COMMON_BIN = ADAPTERS_DIR / "_common.py"
 CLAUDE_WATCHER_BIN = ADAPTERS_DIR / "claude_code_watcher.py"
 CODEX_WATCHER_BIN = ADAPTERS_DIR / "codex_watcher.py"
+ANTIGRAVITY_WATCHER_BIN = ADAPTERS_DIR / "antigravity_watcher.py"
 HOOK_ADAPTER_BIN = ADAPTERS_DIR / "hook_adapter.py"
 
 
@@ -31,7 +32,8 @@ def _clean_board_env(sid_env=None):
     env = {
         k: v for k, v in os.environ.items()
         if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
-                     "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "BOARD_BATCH",
+                     "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
+                     "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                      "AGENT_BOARD_DIR", "BOARD_DIR")
     }
     if sid_env:
@@ -78,6 +80,11 @@ class AdapterCommonTest(unittest.TestCase):
         self.assertEqual(c.classify_tool("Agent", {"prompt": "secret"}), "delegating subagent")
         self.assertEqual(c.classify_tool("WebFetch", {"url": "https://x/?token=abc"}), "fetching web")
         self.assertEqual(c.classify_tool("Read", {"file_path": "a.py"}, "error"), "reading a.py (error)")
+        self.assertEqual(c.classify_tool("edit_file", {"Path": "/secret/dir/board.py"}), "editing board.py")
+        self.assertEqual(c.classify_tool("read_file", {"Path": "/secret/dir/README.md"}), "reading README.md")
+        self.assertEqual(c.classify_tool("invoke_subagent", {"Prompt": "secret"}), "delegating subagent")
+        self.assertEqual(c.classify_tool("update_steps", {"steps": []}), "updating plan")
+        self.assertEqual(c.classify_tool("send_message", {"Message": "secret"}), "messaging agent")
 
     def test_normalize_activity_caps_at_160_and_collapses_whitespace(self):
         c = self.common
@@ -111,6 +118,14 @@ class AdapterCommonTest(unittest.TestCase):
                 "reasoning_output_tokens": 120,
             }),
             (2000, 300, 8000, 120),
+        )
+        self.assertEqual(
+            c.extract_usage_tokens({
+                "input_tokens": 2100,
+                "cache_read_tokens": 45000,
+                "output_tokens": 410,
+            }),
+            (2100, 410, 45000, 0),
         )
         self.assertIsNone(c.extract_usage_tokens({"unrelated": 1}))
         self.assertIsNone(c.extract_usage_tokens("not a dict"))
@@ -527,6 +542,135 @@ class CodexWatcherTest(_BoardFixtureMixin, unittest.TestCase):
         self.assertEqual(snap2["activity"], "finished turn (awaiting lead)")
 
 
+class AntigravityWatcherTest(_BoardFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_board()
+        self.brain_dir = self.ws / "antigravity_brain"
+        self.brain_dir.mkdir(parents=True)
+
+    def tearDown(self):
+        self._teardown_board()
+
+    def _write_transcript(self, sid, lines):
+        logs_dir = self.brain_dir / sid / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        p = logs_dir / "transcript.jsonl"
+        p.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        return p
+
+    def test_antigravity_watcher_milestones_deduped_usage_and_read_only(self):
+        batch = "20261206-1325"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=EX-IDEA-017; B=BUG-20; C=BUG-21",
+            sid_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_lead"},
+        )
+        self._run_board("A=r", "--session", "A", "ag_a", sid_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_lead"})
+        self._run_board("B=r", "--session", "B", "ag_b", sid_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_lead"})
+        self._run_board("C=d:def456", "--session", "C", "ag_c", sid_env={"ANTIGRAVITY_CONVERSATION_ID": "ag_lead"})
+
+        # Session A: duplicate step_index (must not double-count), cache drop on step 3,
+        # meta tool update_focus alongside run_command with secret in CommandLine.
+        p_a = self._write_transcript("ag_a", [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-06T12:00:00Z"},
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "status": "RUNNING",
+                "created_at": "2026-12-06T12:00:01Z",
+                "input_tokens": 10000, "cache_read_tokens": 50000, "output_tokens": 120,
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/secret/repo/board.py"}}],
+            },
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:00:02Z",
+                "input_tokens": 10000, "cache_read_tokens": 50000, "output_tokens": 250,
+                "tool_calls": [{"name": "read_file", "args": {"Path": "/secret/repo/board.py"}}],
+            },
+            {
+                "step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:00:03Z",
+                "input_tokens": 2000, "cache_read_tokens": 61000, "output_tokens": 300,
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "/secret/repo/parser.py"}}],
+            },
+            {
+                "step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:00:04Z",
+                "input_tokens": 30000, "cache_read_tokens": 5000, "output_tokens": 450,
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "API_SECRET=xyz pytest -q tests/"}},
+                    {"name": "update_focus", "args": {"focus": "Running tests"}},
+                ],
+            },
+            {"step_index": 6, "type": "GENERIC", "status": "RUNNING", "created_at": "2026-12-06T12:00:05Z"},
+        ])
+        # Session B: finished turn without tool_calls
+        p_b = self._write_transcript("ag_b", [
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:01:00Z",
+                "input_tokens": 600, "cache_read_tokens": 2000, "output_tokens": 90,
+                "content": "Completed the change.",
+            },
+        ])
+        # Session C: terminal lane gets no pulse, still gets final usage
+        p_c = self._write_transcript("ag_c", [
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:01:00Z",
+                "input_tokens": 1100, "cache_read_tokens": 4000, "output_tokens": 75,
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "/tmp/x.py"}}],
+            },
+        ])
+
+        for p in (p_a, p_b, p_c):
+            os.chmod(p, 0o444)
+            os.chmod(p.parent, 0o555)
+
+        subprocess.run(
+            [sys.executable, str(ANTIGRAVITY_WATCHER_BIN), "run", "--once",
+             "--board", str(self.board), "--brain", str(self.brain_dir)],
+            capture_output=True, text=True, check=True,
+        )
+
+        doc = self._batch_doc(batch)
+        lanes = self._lanes(batch)
+        self.assertEqual(lanes["A"]["activity"], "running tests")
+        self.assertNotIn("API_SECRET", lanes["A"]["activity"])
+        self.assertEqual(lanes["B"]["activity"], "finished turn (awaiting lead)")
+        self.assertNotIn("activity", lanes["C"])
+
+        ua = doc["usage"]["ag_a"]
+        self.assertEqual(ua["in"], 42000)
+        self.assertEqual(ua["out"], 1000)
+        self.assertEqual(ua["cache"], 116000)
+        self.assertEqual(ua["peak_ctx"], 63000)
+        self.assertEqual(ua["cache_drops"], 1)
+        self.assertEqual(ua["cold_in"], 30000)
+        self.assertEqual(ua["steps"], 3)
+        self.assertEqual(doc["usage"]["ag_c"]["in"], 1100)
+        self.assertEqual(doc["usage"]["ag_c"]["out"], 75)
+
+    def test_antigravity_watcher_handles_errors_cancellations_and_malformed_lines(self):
+        mod = _load_module("antigravity_watcher_under_test", ANTIGRAVITY_WATCHER_BIN)
+        p = self._write_transcript("ag_err", [
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-06T12:00:01Z",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "/a/b/foo.py"}}],
+            },
+            {"step_index": 2, "type": "GENERIC", "status": "ERROR", "created_at": "2026-12-06T12:00:02Z"},
+        ])
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write("{corrupt-json\n")
+        snap = mod.parse_transcript(p)
+        self.assertEqual(snap["activity"], "editing foo.py (error)")
+        self.assertFalse(snap["is_running"])
+
+        p2 = self._write_transcript("ag_abort", [
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "CANCELED", "created_at": "2026-12-06T12:00:03Z"},
+        ])
+        self.assertEqual(mod.parse_transcript(p2)["activity"], "session aborted")
+
+
 class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
     def setUp(self):
         self._setup_board()
@@ -667,6 +811,56 @@ class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_ingest_antigravity_camelcase_hooks_with_reply_json(self):
+        # PreToolUse must reply with {"decision": "allow"}
+        pre = json.dumps({
+            "conversationId": "hook_a",
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "id": "tc_1",
+                "name": "run_command",
+                "args": {"CommandLine": "SECRET=99 ruff check ."},
+            },
+        })
+        r1 = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest",
+             "--reply-json", "--board", str(self.board)],
+            input=pre, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(r1.stdout), {"decision": "allow"})
+        self.assertEqual(self._lanes(self.batch)["A"]["activity"], "running lint gate")
+        self.assertNotIn("SECRET", self._lanes(self.batch)["A"]["activity"])
+
+        # PostToolUse with error replies {} and appends (error)
+        post = json.dumps({
+            "conversationId": "hook_a",
+            "hookEventName": "PostToolUse",
+            "toolCall": {"id": "tc_1", "name": "edit_file", "args": {"Path": "/x/y/app.py"}},
+            "error": "permission denied",
+        })
+        r2 = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest",
+             "--reply-json", "--board", str(self.board)],
+            input=post, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(r2.stdout), {})
+        self.assertEqual(self._lanes(self.batch)["A"]["activity"], "editing app.py (error)")
+
+        # Stop with USER_CANCELED -> session aborted
+        stop = json.dumps({
+            "conversationId": "hook_a",
+            "hookEventName": "Stop",
+            "terminationReason": "USER_CANCELED",
+            "error": "",
+        })
+        r3 = subprocess.run(
+            [sys.executable, str(HOOK_ADAPTER_BIN), "ingest",
+             "--reply-json", "--board", str(self.board)],
+            input=stop, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(r3.stdout), {})
+        self.assertEqual(self._lanes(self.batch)["A"]["activity"], "session aborted")
 
 
 if __name__ == "__main__":

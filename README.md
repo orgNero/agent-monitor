@@ -60,7 +60,7 @@ Static UI assets (`index.html`, `brief.html`) are served from the `agent-board` 
 | `AGENT_BOARD_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
 | `AGENT_BOARD_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
 | `AGENT_BOARD_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
-| `AGENT_BOARD_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`) | *(unbound shell)* |
+| `AGENT_BOARD_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
 | `AGENT_BOARD_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
 | `BOARD_BATCH` | Explicit batch override (same as `--batch`) | *(unset)* |
 
@@ -238,10 +238,21 @@ All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt
   ```
   Locates rollouts by filename or `session_meta` header, classifies `function_call` / `custom_tool_call` / `apply_patch` (basename only) / `reasoning` / `task_complete` / `turn_aborted` / `error`, and maps `token_count` events (`in = input_tokens - cached_input_tokens`, `cache = cached_input_tokens`, `reasoning = reasoning_output_tokens`) plus per-step cache metrics.
 
+- **Antigravity (`adapters/antigravity_watcher.py`)** — read-only JSONL transcript watcher for `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (or `$ANTIGRAVITY_APP_DATA_DIR/brain`):
+  ```bash
+  /path/to/agent-board/adapters/antigravity_watcher.py start  --board <workspace>/.team-status/board [--brain ~/.gemini/antigravity/brain]
+  /path/to/agent-board/adapters/antigravity_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-board/adapters/antigravity_watcher.py stop   --board <workspace>/.team-status/board
+  ```
+  Tracks `PLANNER_RESPONSE` tool calls, `GENERIC` running/error states, turn completion, deduplicated `step_index` token totals (`input_tokens`, `cache_read_tokens`, `output_tokens`), and per-step cache-health metrics.
+
 - **Generic Hooks & Loopback Webhook (`adapters/hook_adapter.py`)** — maps JSON objects or JSON-lines (NDJSON) from stdin, a read-only file, or a loopback-only HTTP webhook to `board pulse` and `board usage`:
   ```bash
-  # One-shot stdin ingest (works directly as a Claude Code PreToolUse / PostToolUse / Stop hook)
+  # One-shot stdin ingest (Claude Code PreToolUse / PostToolUse / Stop hook)
   /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board
+
+  # Antigravity hooks.json command (camelCase payloads; outputs valid JSON reply on stdout)
+  /path/to/agent-board/adapters/hook_adapter.py ingest --reply-json --board <workspace>/.team-status/board
 
   # Read-only JSON-lines file ingest
   /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board --file events.jsonl
@@ -256,7 +267,7 @@ All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt
 
 `agent-board` tracks cumulative input/output (plus optional cache-read and reasoning) tokens per session, rolling them up per lane (summing across brief-writer + implementer + fix passes without double-counting), per run, and across active runs on the Workspace Monitor.
 
-> **Harness-agnosticism note:** The `board usage` / `board pulse --tokens-*` CLI, `status.json` schema, and dashboard UI are **harness-agnostic**. Automatic zero-token collection ships out of the box for **OpenCode** (`adapters/opencode_watcher.py`), **Claude Code** (`adapters/claude_code_watcher.py`), **Codex CLI** (`adapters/codex_watcher.py`), and any harness emitting JSON-lines or local webhook events (`adapters/hook_adapter.py`). Custom orchestrators can also call `board usage` directly.
+> **Harness-agnosticism note:** The `board usage` / `board pulse --tokens-*` CLI, `status.json` schema, and dashboard UI are **harness-agnostic**. Automatic zero-token collection ships out of the box for **OpenCode** (`adapters/opencode_watcher.py`), **Claude Code** (`adapters/claude_code_watcher.py`), **Codex CLI** (`adapters/codex_watcher.py`), **Antigravity** (`adapters/antigravity_watcher.py`), and any harness emitting JSON-lines or local webhook events (`adapters/hook_adapter.py`). Custom orchestrators can also call `board usage` directly.
 
 ```bash
 # Push token totals for any session belonging to a batch (child lane or LEAD)
@@ -346,7 +357,7 @@ The workflow skill tests are stdlib `unittest` (ported from the original pytest 
 
 ## Cross-Agent Isolation Guardrails
 
-1. **Session ownership (`sessions.json`):** every `init` / `register` / `agent start` binds the active session ID (`AGENT_BOARD_SESSION_ID`, or auto-detected `OPENCODE_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_SESSION_ID`) to that run.
+1. **Session ownership (`sessions.json`):** every `init` / `register` / `agent start` binds the active session ID (`AGENT_BOARD_SESSION_ID`, or auto-detected `OPENCODE_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_SESSION_ID` / `ANTIGRAVITY_CONVERSATION_ID`) to that run.
 2. **Cross-session mutation block:** a session bound to run `A` is refused from mutating run `B`, even if `--batch B` is passed (read-only `show` / `check` remain allowed).
 3. **Fail-closed `current` fallback:** if no session ID env var is set and no `--batch` is given, mutating commands refuse to guess `.team-status/current` whenever >1 live run is active.
 4. **Safe `board use`:** refuses to rebind a session that already owns a live run, and never overwrites `.team-status/current` when a session ID env var is set.

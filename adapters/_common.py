@@ -28,6 +28,7 @@ SESSION_ENV_VARS = (
     "OPENCODE_SESSION_ID",
     "CLAUDE_SESSION_ID",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 )
 
 SHELL_PATTERNS = (
@@ -136,6 +137,7 @@ def classify_tool(tool_name, tool_input, tool_status=""):
         target = _basename(
             inp.get("filePath")
             or inp.get("file_path")
+            or inp.get("Path")
             or inp.get("path")
             or inp.get("file")
             or inp.get("notebook_path")
@@ -149,6 +151,7 @@ def classify_tool(tool_name, tool_input, tool_status=""):
         target = _basename(
             inp.get("filePath")
             or inp.get("file_path")
+            or inp.get("Path")
             or inp.get("path")
             or inp.get("file")
         )
@@ -161,12 +164,14 @@ def classify_tool(tool_name, tool_input, tool_status=""):
         label = "fetching web"
     elif tool == "skill":
         label = "loading skill"
-    elif tool in ("subagent", "task", "agent"):
+    elif tool in ("subagent", "task", "agent", "invoke_subagent"):
         label = "delegating subagent"
     elif tool in ("question", "askuserquestion", "ask_question"):
         label = "waiting on question"
-    elif tool in ("update_plan", "todowrite", "todo_write"):
+    elif tool in ("update_plan", "update_steps", "todowrite", "todo_write"):
         label = "updating plan"
+    elif tool == "send_message":
+        label = "messaging agent"
     elif tool == "execute":
         label = "running script"
     elif tool in ("shell", "bash", "exec_command", "shell_command", "run_command"):
@@ -240,6 +245,13 @@ def extract_usage_tokens(raw):
             _nonneg_int(raw.get("output_tokens")),
             tok_cache,
             _nonneg_int(raw.get("reasoning_output_tokens")),
+        )
+    if "cache_read_tokens" in raw:
+        return (
+            _nonneg_int(raw.get("input_tokens")),
+            _nonneg_int(raw.get("output_tokens")),
+            _nonneg_int(raw.get("cache_read_tokens")),
+            _nonneg_int(raw.get("reasoning_tokens") or raw.get("thinking_tokens")),
         )
     if "input_tokens" in raw or "output_tokens" in raw:
         return (

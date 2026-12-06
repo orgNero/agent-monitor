@@ -79,7 +79,8 @@ class OpenCodeWatcherTest(unittest.TestCase):
         env = {
             k: v for k, v in os.environ.items()
             if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
-                         "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "BOARD_BATCH",
+                         "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
+                         "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_BOARD_DIR", "BOARD_DIR")
         }
         if sid:

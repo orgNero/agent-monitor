@@ -1,5 +1,9 @@
 # agent-board
 
+[![Tests](https://github.com/orgNero/agent-board/actions/workflows/test.yml/badge.svg)](https://github.com/orgNero/agent-board/actions/workflows/test.yml)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
+![Dependencies: stdlib only](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
+
 Lightweight, zero-dependency workspace monitor and status board for AI agent runs: multi-lane `/team` batches, single-item `/ship` runs, and loose/standalone agents — all tracked in one local browser dashboard with cross-agent isolation guardrails.
 
 **Requirements:** Python 3.9+ on Linux, WSL, or macOS (stdlib only; uses POSIX `fcntl.flock`).
@@ -400,8 +404,13 @@ lanes and has no dependency model: nothing auto-advances when another lane reach
 
 ---
 
-## Testing
+## Development & Testing
+
+Run both unit test suites (matching `.github/workflows/test.yml`):
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
 ```
+
+Commit messages referencing `BUG-NNN` or `EX-IDEA-NNN` point to items in the maintainer's private issue tracker rather than GitHub Issues.

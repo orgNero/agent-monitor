@@ -4,6 +4,7 @@ import {
   badge,
   classifyAge,
   classifyHeartbeat,
+  configureThresholds,
   deriveMonitorSummary,
   esc,
   filterBatchesByKind,
@@ -16,6 +17,7 @@ import {
   partitionBatches,
   renderAlerts,
   renderDecisions,
+  renderHealth,
   renderNotes,
   sessionBtn,
   shouldWarnCache,
@@ -31,6 +33,7 @@ const batchParam = params.get('batch');
 const openLanes = new Set();
 const openTeams = new Set();
 let completedOpen = true;
+let healthOpen = true;
 let kindFilter = 'all';
 let rerender = null;
 let ensureDetail = null;
@@ -139,10 +142,19 @@ function initMonitor() {
   document.getElementById('root').innerHTML = `
 <div id="kpi" class="kpi"></div>
 <div id="alerts"></div>
+<div id="health"></div>
 <div id="sections"></div>`;
 
   const detailCache = new Map(); // batch -> {raw, doc}
   let lastIndex = null, lastRenderSig = '';
+  let lastHealth = null;
+
+  function paintHealth(now) {
+    const el = document.getElementById('health');
+    if (!el) return;
+    el.innerHTML = `<div class="sec"><h2 class="sec-toggle" data-toggle-health="1"><span>${healthOpen ? '▾' : '▸'}</span>Health</h2>` +
+      (healthOpen ? `<div class="chips" style="align-items:center">${renderHealth(lastHealth, now)}</div>` : '') + `</div>`;
+  }
 
   function teamDrawer(b) {
     const doc = b._doc || detailCache.get(b.batch)?.doc;
@@ -208,6 +220,7 @@ function initMonitor() {
   function renderMonitor(force) {
     if (!lastIndex) return;
     const now = Date.now();
+    paintHealth(now);
     const { batches, active, stale, done } = partitionBatches(lastIndex.batches, detailCache, now);
 
     const sig = JSON.stringify([
@@ -283,17 +296,24 @@ function initMonitor() {
   };
 
   async function tick() {
+    const healthReq = fetch('/health.json?t=' + Date.now(), { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null);
     let idx;
     try {
       const r = await fetch('/batches.json?t=' + Date.now(), { cache: 'no-store' });
       if (!r.ok) throw 0;
       idx = await r.json();
     } catch (_) {
+      lastHealth = await healthReq;
+      paintHealth(Date.now());
       document.getElementById('meta').innerHTML = '<span class="stale">no batches.json — run `.team-status/board index`</span>';
       document.getElementById('age').textContent = '';
       return;
     }
+    configureThresholds(idx.thresholds);
     lastIndex = idx;
+    lastHealth = await healthReq;
     const batches = idx.batches || [];
     const now = Date.now();
     const toFetch = batches.filter(b => {
@@ -355,6 +375,12 @@ document.addEventListener('click', e => {
   const comp = e.target.closest('[data-toggle-completed]');
   if (comp) {
     completedOpen = !completedOpen;
+    if (rerender) rerender();
+    return;
+  }
+  const health = e.target.closest('[data-toggle-health]');
+  if (health) {
+    healthOpen = !healthOpen;
     if (rerender) rerender();
     return;
   }

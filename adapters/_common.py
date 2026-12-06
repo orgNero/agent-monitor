@@ -16,7 +16,7 @@ import sys
 import time
 
 TERMINAL_STATES = frozenset({"d", "e", "x"})
-STALE_MS = 12 * 3600 * 1000
+STALE_MS = 12 * 3600 * 1000  # documented fallback; batches.json "thresholds.stale_ms" wins when present
 RECENT_DONE_MS = 10 * 60 * 1000
 HEARTBEAT_REFRESH_SEC = 30.0
 CACHE_DROP_RATIO = 0.7
@@ -86,6 +86,18 @@ def resolve_board_and_state(board_arg=None, prog="adapter"):
     if not board_bin.exists():
         die(f"board binary not found at {board_bin}", prog=prog)
     return board_bin, state
+
+
+def load_thresholds(state_dir):
+    """Return the emitted stale_ms threshold from batches.json, else the module fallback."""
+    try:
+        doc = json.loads((pathlib.Path(state_dir) / "batches.json").read_text())
+        val = (doc.get("thresholds") or {}).get("stale_ms")
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return STALE_MS
 
 
 def _basename(path_val):
@@ -349,6 +361,7 @@ def _last_state_transition_ms(lane):
 def collect_targets(state_dir):
     """Return (pulse_targets, usage_targets, existing_usage, batch_meta) across active & recently done runs."""
     now_ms = int(time.time() * 1000)
+    stale_ms = load_thresholds(state_dir)
     sess_by_batch = {}
     for sid, bid in _load_sessions_map(state_dir).items():
         sess_by_batch.setdefault(bid, []).append(sid)
@@ -376,7 +389,7 @@ def collect_targets(state_dir):
             continue
         ts = doc.get("ts") or 0
         done = bool(doc.get("done"))
-        is_live = (not done) and ((now_ms - ts) < STALE_MS)
+        is_live = (not done) and ((now_ms - ts) < stale_ms)
         is_recent_done = done and ((now_ms - ts) < RECENT_DONE_MS)
         if not is_live and not is_recent_done:
             continue
@@ -593,6 +606,10 @@ def run_daemon_loop(state_dir, pid_name, step_fn, interval):
     try:
         while True:
             step_fn()
+            try:
+                (state_dir / (pid_name + ".lastpoll")).write_text(str(int(time.time() * 1000)))
+            except OSError:
+                pass
             time.sleep(interval)
     finally:
         try:

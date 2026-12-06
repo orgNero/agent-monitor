@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  HEALTH_POLL_STALE_MS,
   HEARTBEAT_WARN_SEC,
   LBL,
   STALE_MS,
@@ -17,6 +18,7 @@ import {
   cachePctOf,
   classifyAge,
   classifyHeartbeat,
+  configureThresholds,
   countStuckLanes,
   deriveMonitorSummary,
   effectiveBatch,
@@ -38,6 +40,7 @@ import {
   partitionBatches,
   renderAlerts,
   renderDecisions,
+  renderHealth,
   renderNotes,
   sessionBtn,
   sessionCell,
@@ -59,6 +62,52 @@ describe('constants alignment', () => {
     assert.equal(UPDATE_STALE_MS, 300000);
     assert.deepEqual([...TERMINAL_STATES].sort(), ['d', 'e', 'x']);
     assert.equal(STATE_ORDER.length, Object.keys(LBL).length);
+  });
+});
+
+describe('configureThresholds', () => {
+  const now = Date.now();
+
+  it('keeps defaults intact on invalid or missing input', () => {
+    configureThresholds(null);
+    configureThresholds(undefined);
+    configureThresholds({});
+    configureThresholds({ stale_ms: 0, stuck_ms: -1, heartbeat_warn_ms: 0 });
+    configureThresholds({ stale_ms: 60000.5, stuck_ms: '5000', heartbeat_warn_ms: null });
+    assert.equal(STALE_MS, 12 * 3600 * 1000);
+    assert.equal(STUCK_LANE_MS, 15 * 60 * 1000);
+    assert.equal(HEARTBEAT_WARN_SEC, 300);
+    assert.equal(UPDATE_STALE_MS, 300000);
+  });
+
+  it('moves classification boundaries and restores on default re-emit', () => {
+    configureThresholds({ stale_ms: 60000, stuck_ms: 5000, heartbeat_warn_ms: 60000 });
+    assert.equal(STALE_MS, 60000);
+    assert.equal(STUCK_LANE_MS, 5000);
+    assert.equal(HEARTBEAT_WARN_SEC, 60);
+    assert.equal(UPDATE_STALE_MS, 60000);
+    // classifyAge: 1 rounded minute now exceeds the 5s stuck threshold (default 15m would not warn)
+    assert.equal(classifyAge(now - 20000, false, now).warn, false);
+    assert.equal(classifyAge(now - 30000, false, now).warn, true);
+    // classifyHeartbeat: 61s exceeds the 60s warn threshold (default 300s would not warn)
+    assert.equal(classifyHeartbeat(now - 30000, now).warn, false);
+    assert.equal(classifyHeartbeat(now - 61000, now).warn, true);
+    // isLiveBatch: 90s old batch is stale under the 60s threshold (default 12h would be live)
+    assert.equal(isLiveBatch({ ts: now - 30000 }, undefined, now), true);
+    assert.equal(isLiveBatch({ ts: now - 90000 }, undefined, now), false);
+    // countStuckLanes: 6s lane is stuck under the 5s threshold
+    assert.equal(countStuckLanes({ lanes: [{ id: 'A', state: 'r', at: now - 6000 }] }, now), 1);
+    // Partial override: missing keys keep their current values
+    configureThresholds({ stale_ms: 120000 });
+    assert.equal(STALE_MS, 120000);
+    assert.equal(STUCK_LANE_MS, 5000);
+    assert.equal(HEARTBEAT_WARN_SEC, 60);
+    // Re-emit defaults so later tests see the shipped values
+    configureThresholds({ stale_ms: 12 * 3600 * 1000, stuck_ms: 15 * 60 * 1000, heartbeat_warn_ms: 300000 });
+    assert.equal(STALE_MS, 12 * 3600 * 1000);
+    assert.equal(STUCK_LANE_MS, 15 * 60 * 1000);
+    assert.equal(HEARTBEAT_WARN_SEC, 300);
+    assert.equal(UPDATE_STALE_MS, 300000);
   });
 });
 
@@ -439,5 +488,90 @@ describe('XSS escaping & path traversal hardening', () => {
       renderAlerts([[XSS, [conflictBatch, conflictBatch]]], new Set([XSS]), new Map([[XSS, [conflictBatch, conflictBatch]]])),
       'renderAlerts',
     );
+  });
+});
+
+describe('renderHealth', () => {
+  const now = 1_700_000_000_000;
+  const base = () => ({
+    ts: now,
+    server: { pid: null, alive: false, port: null, listening: false },
+    watchers: [],
+    lock: { contended: false },
+    state: { bytes: 0, files: 0, index_age_ms: null },
+    links: { briefs: { present: false, broken: false }, worktrees: { present: false, broken: false } },
+  });
+
+  it('is null-safe and renders a dim placeholder', () => {
+    assert.ok(renderHealth(null, now).includes('health unavailable'));
+    assert.ok(renderHealth(undefined, now).includes('health unavailable'));
+    assert.ok(renderHealth({}, now).includes('server not running'));
+  });
+
+  it('shows a server-not-running badge with restart hint when stopped', () => {
+    const html = renderHealth(base(), now);
+    assert.ok(html.includes('server not running'));
+    assert.ok(html.includes('board serve --restart'));
+  });
+
+  it('shows a stale-pid-file badge when the pid file outlives the process', () => {
+    const h = base();
+    h.server = { pid: 4242, alive: false, port: 8765, listening: false };
+    const html = renderHealth(h, now);
+    assert.ok(html.includes('server stale pid file'));
+    assert.ok(html.includes('board serve --restart'));
+  });
+
+  it('shows server-up with port when alive', () => {
+    const h = base();
+    h.server = { pid: 4242, alive: true, port: 8765, listening: true };
+    const html = renderHealth(h, now);
+    assert.ok(html.includes('server up'));
+    assert.ok(html.includes('8765'));
+    assert.ok(!html.includes('not running'));
+  });
+
+  it('warns on stopped watchers with a start hint', () => {
+    const h = base();
+    h.watchers = [{ name: 'opencode-watcher', pid: null, running: false, last_poll_ms: null }];
+    const html = renderHealth(h, now);
+    assert.ok(html.includes('opencode-watcher stopped'));
+    assert.ok(html.includes('opencode-watcher start'));
+  });
+
+  it('warns when a running watcher has a stale or missing last poll', () => {
+    const h = base();
+    h.watchers = [
+      { name: 'codex-watcher', pid: 1, running: true, last_poll_ms: now - HEALTH_POLL_STALE_MS - 1000 },
+      { name: 'codex-watcher', pid: 2, running: true, last_poll_ms: null },
+    ];
+    const html = renderHealth(h, now);
+    assert.equal(html.split('last poll stale').length - 1, 2);
+    // A fresh poll is healthy
+    const h2 = base();
+    h2.watchers = [{ name: 'codex-watcher', pid: 1, running: true, last_poll_ms: now - 5000 }];
+    assert.ok(!renderHealth(h2, now).includes('last poll stale'));
+  });
+
+  it('warns on contended lock and broken links', () => {
+    const h = base();
+    h.lock = { contended: true };
+    h.links = { briefs: { present: true, broken: true }, worktrees: { present: true, broken: false } };
+    const html = renderHealth(h, now);
+    assert.ok(html.includes('lock contended'));
+    assert.ok(html.includes('briefs link broken'));
+    assert.ok(!html.includes('worktrees link broken'));
+  });
+
+  it('escapes watcher names and link keys (XSS-safe)', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const h = base();
+    h.watchers = [{ name: XSS, pid: null, running: false, last_poll_ms: null }];
+    const html = renderHealth(h, now);
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="alert(2)"'));
+    assert.ok(html.includes('&lt;script&gt;'));
+    // Payload is path-free by contract; renderHealth never emits '/'-joined targets
+    assert.ok(!html.includes('/home/'));
   });
 });

@@ -13,9 +13,9 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
   board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--allow-overlap]
   board agent start --repo R [--base S] [--task T] [--items "..."] [--worktree P] [--state r|b] [--id B] [--allow-overlap]
-  board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P]
-  board agent done [--batch B] [--evidence E] [--note T]
-  board agent fail [--batch B] [--note T] [--evidence E]
+  board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P] [--lane L]
+  board agent done [--batch B] [--evidence E] [--note T] [--lane L]
+  board agent fail [--batch B] [--note T] [--evidence E] [--lane L]
   board pulse [--batch B] [--lane L] [--session S] [--tokens-in N --tokens-out N] "<activity>"
   board usage [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]
              [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]

@@ -28,12 +28,12 @@ AGENT_START_USAGE = (
 )
 AGENT_UPDATE_FLAGS = frozenset({
     "batch", "state", "items", "title", "note", "evidence",
-    "branch", "repo", "base", "worktree",
+    "branch", "repo", "base", "worktree", "lane",
 })
 AGENT_UPDATE_USAGE = (
     '[--batch B] [--state S] [--note T] [--evidence E] [--items "..."] '
     '[--title T] [--repo R] [--base S] [--branch BR] [--worktree P] '
-    '[--allow-overlap]'
+    '[--lane L] [--allow-overlap]'
 )
 
 
@@ -232,7 +232,15 @@ def cmd_agent(a):
 
     state.lock()
     p, d = state.load(batch)
-    lane = state.lane_or_die(d, "A")
+    lane_id = opts.get("lane") or "A"
+    lane = state.lane_or_die(d, lane_id)
+    if sid:
+        owner = lane.get("session") or ""
+        if owner and owner != sid:
+            state.die(
+                f"agent {sub} rejected: session {sid!r} does not own lane "
+                f"{lane['id']!r} in {batch!r} (owner: {owner!r})"
+            )
     now = int(time.time() * 1000)
     ts_str = time.strftime("%H:%M:%S")
     prev = {k: lane.get(k, "") for k in state.TRACKED_FIELDS}
@@ -290,7 +298,7 @@ def cmd_agent(a):
 
     state.save(p, d)
     suffix = " (done)" if d.get("done") else ""
-    print(f"{batch} A={lane['state']}{suffix}")
+    print(f"{batch} {lane['id']}={lane['state']}{suffix}")
 
 
 def cmd_project(a):

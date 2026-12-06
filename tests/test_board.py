@@ -164,6 +164,58 @@ class AgentBoardTest(unittest.TestCase):
         r = self.run_board("check", "--items", "BUG-300", expect=0)
         self.assertIn("CHECK: OK", r.stdout)
 
+    def test_agent_lane_targeting(self):
+        self.run_board(
+            "init", "--batch", "20261203-1000", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_lead",
+        )
+
+        # 1. Non-A lane targeting: update lane B only, lane A untouched
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "B",
+            "--note", "working lane B", sid="ses_lead",
+        )
+        self.assertIn("B=q", r.stdout)
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["B"]["note"], "working lane B")
+        self.assertEqual(lanes["A"]["note"], "")
+        self.assertEqual(len(lanes["A"]["history"]), 1)
+
+        # 2. Unknown lane dies with the known-lane list
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "Z",
+            sid="ses_lead", expect=2,
+        )
+        self.assertIn("unknown lane", r.stderr)
+        self.assertIn("A, B", r.stderr)
+
+        # 3. Default backward compat: no --lane still targets lane A
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000",
+            "--note", "default lane", sid="ses_lead",
+        )
+        self.assertIn("A=q", r.stdout)
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["A"]["note"], "default lane")
+
+        # 4. Lane-level session guard: lane B owned by ses_other rejects ses_mine
+        self.run_board("--session", "B", "ses_other", sid="ses_lead")
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "B",
+            "--note", "hijack attempt", sid="ses_mine", expect=2,
+        )
+        self.assertIn("does not own lane", r.stderr)
+
+        # 5. agent start rejects --lane (strict flag parsing, out of scope)
+        r = self.run_board(
+            "agent", "start", "--lane", "B", "--repo", "demo-repo",
+            sid="ses_mine", expect=2,
+        )
+        self.assertIn("unknown agent start flag", r.stderr)
+
     def test_http_serving_with_symlinked_assets_and_dotfile_blocking(self):
         # Start isolated server on this temp state dir
         self.run_board(

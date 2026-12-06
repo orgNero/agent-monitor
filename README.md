@@ -205,6 +205,9 @@ For ad-hoc sessions (default `build` agent, debugging sessions, standalone scrip
 # 3. Optional progress updates
 .team-status/board agent update --note "reproducing edge case in parser"
 
+# Multi-lane batches: target a specific lane (default lane is A)
+.team-status/board agent update --batch <id> --lane B --note "working lane B"
+
 # 4. Close out (releases item/repo claims immediately)
 .team-status/board agent done --evidence "<short-sha>" --note "fixed & tests green"
 # or:

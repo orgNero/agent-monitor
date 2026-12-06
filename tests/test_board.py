@@ -1,4 +1,5 @@
 import ast
+import gzip
 import json
 import os
 import pathlib
@@ -159,10 +160,67 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(by_id["agent-20261203-1006"]["kind"], "agent")
         self.assertTrue(by_id["agent-20261203-1006"]["done"])
         self.assertEqual(by_id["agent-20261203-1006"]["evidence"], "cafebabe")
+        # Thresholds are emitted for UI/watcher consumption (single source of truth)
+        self.assertEqual(
+            idx["thresholds"],
+            {"stale_ms": 43200000, "heartbeat_warn_ms": 300000, "stuck_ms": 900000},
+        )
 
         # Now BUG-300 is released and board check passes
         r = self.run_board("check", "--items", "BUG-300", expect=0)
         self.assertIn("CHECK: OK", r.stdout)
+
+    def test_agent_lane_targeting(self):
+        self.run_board(
+            "init", "--batch", "20261203-1000", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_lead",
+        )
+
+        # 1. Non-A lane targeting: update lane B only, lane A untouched
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "B",
+            "--note", "working lane B", sid="ses_lead",
+        )
+        self.assertIn("B=q", r.stdout)
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["B"]["note"], "working lane B")
+        self.assertEqual(lanes["A"]["note"], "")
+        self.assertEqual(len(lanes["A"]["history"]), 1)
+
+        # 2. Unknown lane dies with the known-lane list
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "Z",
+            sid="ses_lead", expect=2,
+        )
+        self.assertIn("unknown lane", r.stderr)
+        self.assertIn("A, B", r.stderr)
+
+        # 3. Default backward compat: no --lane still targets lane A
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000",
+            "--note", "default lane", sid="ses_lead",
+        )
+        self.assertIn("A=q", r.stdout)
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["A"]["note"], "default lane")
+
+        # 4. Lane-level session guard: lane B owned by ses_other rejects ses_mine
+        self.run_board("--session", "B", "ses_other", sid="ses_lead")
+        r = self.run_board(
+            "agent", "update", "--batch", "20261203-1000", "--lane", "B",
+            "--note", "hijack attempt", sid="ses_mine", expect=2,
+        )
+        self.assertIn("does not own lane", r.stderr)
+
+        # 5. agent start rejects --lane (strict flag parsing, out of scope)
+        r = self.run_board(
+            "agent", "start", "--lane", "B", "--repo", "demo-repo",
+            sid="ses_mine", expect=2,
+        )
+        self.assertIn("unknown agent start flag", r.stderr)
 
     def test_http_serving_with_symlinked_assets_and_dotfile_blocking(self):
         # Start isolated server on this temp state dir
@@ -241,6 +299,64 @@ class AgentBoardTest(unittest.TestCase):
         finally:
             ctx.exception.close()
 
+    def test_health_cli_stopped_server_and_broken_links(self):
+        (self.state / "briefs").symlink_to(self.ws / "missing-briefs-target")
+        r = self.run_board("health", "--json")
+        payload = json.loads(r.stdout)
+        self.assertFalse(payload["server"]["alive"])
+        self.assertIsNone(payload["server"]["pid"])
+        self.assertTrue(payload["links"]["briefs"]["broken"])
+        self.assertFalse(payload["lock"]["contended"])
+        self.assertEqual(len(payload["watchers"]), 5)
+        # Payload is path-free: no absolute out-of-tree path strings leak out
+        self.assertNotIn(str(self.ws), r.stdout)
+        self.assertNotIn(str(self.briefs), r.stdout)
+        r2 = self.run_board("health", "--bogus", expect=2)
+        self.assertIn("unknown health flag", r2.stderr)
+
+    def test_health_endpoint_served(self):
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "health smoke",
+            "--id", "agent-health", sid="ses_health",
+        )
+        r = self.run_board("monitor", sid="ses_health")
+        url = r.stdout.strip()
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        with urllib.request.urlopen(url + "health.json?t=1") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(data["server"]["alive"])
+        self.assertEqual(data["server"]["port"], int((self.state / "port").read_text().strip()))
+        self.assertTrue(data["server"]["listening"])
+        # Blocked paths keep returning 403 (endpoint must not widen access)
+        for blocked in ("sessions.json", "board"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + blocked)
+            try:
+                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
+            finally:
+                ctx.exception.close()
+
+    def test_health_lock_contention_reported(self):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl,sys,time; fh=open(sys.argv[1],'a+'); "
+             "fcntl.flock(fh, fcntl.LOCK_EX); time.sleep(30)",
+             str(self.state / ".lock")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: (holder.terminate(), holder.wait()))
+        contended = False
+        for _ in range(100):
+            r = self.run_board("health", "--json")
+            if json.loads(r.stdout)["lock"]["contended"]:
+                contended = True
+                break
+            time.sleep(0.05)
+        self.assertTrue(contended, "health should report lock.contended while flock is held")
+
     def test_stale_open_batch_warns_instead_of_blocking(self):
         stale_p = self.state / "20261201-1210" / "status.json"
         stale_p.parent.mkdir()
@@ -254,6 +370,105 @@ class AgentBoardTest(unittest.TestCase):
             "--items", "TD-007", "--id", "ship-stale-ok", sid="ses_s", expect=0,
         )
         self.assertIn("stale open run", r.stderr)
+
+    def _gc_fixture(self):
+        """Mixed batches: done-old, stale-open, live, done-old-but-session-owned."""
+        old_ms = int(time.time() * 1000) - 10 * 24 * 3600 * 1000
+        now_ms = int(time.time() * 1000)
+
+        def batch(name, done, ts, **extra):
+            doc = {
+                "batch": name, "repo": "demo-repo", "base": "main@000",
+                "done": done, "ts": ts, "updated": "12:00",
+                "lanes": [{"id": "A", "items": "TD-001", "state": "v"}],
+            }
+            doc.update(extra)
+            (self.state / name).mkdir()
+            (self.state / name / "status.json").write_text(json.dumps(doc))
+
+        batch("20261201-1200", True, old_ms, decision="shipped lane A", evidence="deadbeef")
+        batch("20261201-1210", False, old_ms)
+        batch("20261205-0900", False, now_ms)
+        batch("20261128-0800", True, old_ms)
+        (self.state / "sessions.json").write_text(json.dumps({"ses_owner": "20261128-0800"}))
+        (self.state / ".lock").touch()
+
+    def _gc_snapshot(self):
+        snap = {}
+        for p in sorted(self.state.rglob("*")):
+            rel = str(p.relative_to(self.state))
+            if p.is_symlink():
+                snap[rel] = ("link", os.readlink(p))
+            elif p.is_dir():
+                snap[rel] = ("dir",)
+            else:
+                snap[rel] = ("file", p.read_bytes())
+        return snap
+
+    def test_gc_dry_run_writes_nothing(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--dry-run", "--older-than", "7", expect=0)
+        self.assertIn("would archive 20261201-1200 (done,", r.stdout)
+        self.assertNotIn("20261128-0800", r.stdout)  # session-owned: never archived
+        self.assertIn("1 batch(es) would be archived; nothing written", r.stdout)
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_gc_archives_done_old_batches_only(self):
+        self._gc_fixture()
+        doc_old = json.loads((self.state / "20261201-1200" / "status.json").read_text())
+        # Case A: current names the archived batch -> cleared
+        (self.state / "current").write_text("20261201-1200")
+        r = self.run_board("gc", "--older-than", "7", expect=0)
+        self.assertIn("archived 1 batch(es)", r.stdout)
+        self.assertFalse((self.state / "20261201-1200").exists())
+        gz = self.state / "archive" / "20261201-1200.json.gz"
+        self.assertTrue(gz.is_file())
+        with gzip.open(gz, "rb") as fh:
+            archived = json.loads(fh.read().decode("utf-8"))
+        self.assertEqual(archived, doc_old)
+        self.assertEqual(archived["decision"], "shipped lane A")
+        self.assertEqual(archived["evidence"], "deadbeef")
+        # stale-open, live, and session-owned batches untouched
+        for keep in ("20261201-1210", "20261205-0900", "20261128-0800"):
+            self.assertTrue((self.state / keep / "status.json").exists(), keep)
+        sess = json.loads((self.state / "sessions.json").read_text())
+        self.assertEqual(sess.get("ses_owner"), "20261128-0800")
+        # batches.json rebuilt without the archived batch
+        idx = json.loads((self.state / "batches.json").read_text())
+        names = [row["batch"] for row in idx["batches"]]
+        self.assertNotIn("20261201-1200", names)
+        self.assertIn("20261128-0800", names)
+        self.assertFalse((self.state / "current").exists())
+        # Case B: current naming a retained batch survives a later gc
+        (self.state / "current").write_text("20261128-0800")
+        r = self.run_board("gc", "--older-than", "7", expect=0)
+        self.assertIn("nothing to archive", r.stdout)
+        self.assertEqual((self.state / "current").read_text().strip(), "20261128-0800")
+
+    def test_gc_flags_fail_closed(self):
+        r = self.run_board("gc", "--olderthan", "3", expect=2)
+        self.assertIn("unknown gc flag", r.stderr)
+        r = self.run_board("gc", "--older-than", "abc", expect=2)
+        self.assertIn("--older-than", r.stderr)
+        r = self.run_board("gc", "--older-than", "0", expect=2)
+        self.assertIn("--older-than", r.stderr)
+
+    def test_archive_dir_blocked_over_http(self):
+        self._gc_fixture()
+        self.run_board("gc", "--older-than", "7", expect=0)
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "smoke test",
+            "--id", "agent-smoke", sid="ses_smoke",
+        )
+        url = self.run_board("monitor", sid="ses_smoke").stdout.strip()
+        # BLOCKED_ROOT_NAMES blocks the archive root name (single-part paths)
+        for blocked in ("archive", "archive/"):
+            try:
+                urllib.request.urlopen(url + blocked)
+                self.fail(f"expected 403 for /{blocked}")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 403, f"/{blocked} should return 403")
 
     def test_harness_agnostic_sessions_and_generic_item_ids(self):
         # Claude Code session claims generic Jira & GitHub IDs; lowercase prose like phase-1 ignored
@@ -596,6 +811,9 @@ class AgentBoardTest(unittest.TestCase):
         doc = json.loads((self.state / "agent-fail-flags" / "status.json").read_text())
         self.assertTrue(doc["done"])
         self.assertEqual(doc["lanes"][0]["state"], "x")
+
+        r = self.run_board("gc", "--older-than", "3", "--dry-run", expect=0)
+        self.assertIn("nothing written", r.stdout)
 
         self._write_project_profile()
         r = self.run_board("project", "--json", expect=0)

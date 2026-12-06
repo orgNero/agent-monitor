@@ -10,6 +10,7 @@ import time
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 STALE_MS = 12 * 3600 * 1000
+THRESHOLDS = {"stale_ms": STALE_MS, "heartbeat_warn_ms": 5 * 60 * 1000, "stuck_ms": 15 * 60 * 1000}  # emitted in batches.json for UI/watcher consumption
 MAX_PULSE_HISTORY = 25
 TERMINAL_STATES = frozenset({"d", "e", "x"})
 DEFAULT_ITEM_RE = r"\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b"
@@ -37,7 +38,7 @@ LABELS = {
 }
 TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note")
 BLOCKED_ROOT_NAMES = frozenset({
-    "board", "sessions.json", "port", "pid", "current", "briefs-root", "__pycache__",
+    "board", "sessions.json", "port", "pid", "current", "briefs-root", "archive", "__pycache__",
 })
 EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
 
@@ -257,6 +258,7 @@ def rebuild_index():
         "ts": now_ms,
         "updated": time.strftime("%H:%M"),
         "batches": rows,
+        "thresholds": dict(THRESHOLDS),
     }
     tmp = INDEX_FILE.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n")

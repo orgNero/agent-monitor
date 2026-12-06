@@ -6,16 +6,18 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board monitor                                # start/reuse server, print workspace monitor URL
   board serve [--restart] [batch]              # start/reuse server, print batch URL
   board stop                                   # stop the board server
+  board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board check [--items "..."] [--repo R]       # check active runs & overlaps
   board index                                  # rebuild batches.json index
+  board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
   board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--allow-overlap]
   board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
   board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--allow-overlap]
   board agent start --repo R [--base S] [--task T] [--items "..."] [--worktree P] [--state r|b] [--id B] [--allow-overlap]
-  board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P]
-  board agent done [--batch B] [--evidence E] [--note T]
-  board agent fail [--batch B] [--note T] [--evidence E]
+  board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P] [--lane L]
+  board agent done [--batch B] [--evidence E] [--note T] [--lane L]
+  board agent fail [--batch B] [--note T] [--evidence E] [--lane L]
   board pulse [--batch B] [--lane L] [--session S] [--tokens-in N --tokens-out N] "<activity>"
   board usage [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]
              [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
@@ -36,7 +38,7 @@ import os
 import sys
 import time
 
-from . import commands, profile, server, state, telemetry
+from . import commands, health, profile, server, state, telemetry
 
 
 def main(argv=None):
@@ -51,6 +53,8 @@ def main(argv=None):
         return server.cmd_serve(argv[1:])
     if argv[0] == "monitor":
         return server.cmd_monitor(argv[1:])
+    if argv[0] == "health":
+        return health.cmd_health(argv[1:])
     if argv[0] == "init":
         return commands.cmd_init(argv[1:])
     if argv[0] == "register":
@@ -67,6 +71,8 @@ def main(argv=None):
         return commands.cmd_check(argv[1:])
     if argv[0] == "index":
         return commands.cmd_index(argv[1:])
+    if argv[0] == "gc":
+        return commands.cmd_gc(argv[1:])
     if argv[0] == "project":
         return commands.cmd_project(argv[1:])
     if "--batch" in argv:

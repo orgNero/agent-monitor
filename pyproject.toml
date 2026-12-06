@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-board"
+version = "0.1.0"
+description = "Workspace-wide agent status board CLI and hardened read-only HTTP monitor"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+authors = [{ name = "orgNero" }]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/orgNero/agent-board"
+Repository = "https://github.com/orgNero/agent-board"
+
+[project.scripts]
+agent-board = "agent_board.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_board"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"index.html" = "agent_board/_assets/index.html"
+"brief.html" = "agent_board/_assets/brief.html"
+"ui" = "agent_board/_assets/ui"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/agent_board",
+  "/board",
+  "/index.html",
+  "/brief.html",
+  "/ui",
+  "/README.md",
+  "/LICENSE",
+  "/pyproject.toml",
+]

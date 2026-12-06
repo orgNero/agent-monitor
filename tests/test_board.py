@@ -6,8 +6,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -1091,6 +1093,228 @@ class AgentBoardTest(unittest.TestCase):
                         continue
                     top = (node.module or "").split(".", 1)[0]
                     self.assertIn(top, allowed, f"non-stdlib import {node.module!r} in {path.name}")
+
+    def test_pyproject_toml_metadata_and_force_include(self):
+        pyproject = REPO_DIR / "pyproject.toml"
+        self.assertTrue(pyproject.is_file(), "pyproject.toml must exist at repo root")
+        raw = pyproject.read_text(encoding="utf-8")
+        try:
+            import tomllib
+        except ImportError:  # Python < 3.11
+            self.assertIn('build-backend = "hatchling.build"', raw)
+            self.assertIn('requires-python = ">=3.9"', raw)
+            self.assertIn("dependencies = []", raw)
+            self.assertIn('agent-board = "agent_board.cli:main"', raw)
+            self.assertIn('"index.html" = "agent_board/_assets/index.html"', raw)
+            self.assertIn('"brief.html" = "agent_board/_assets/brief.html"', raw)
+            self.assertIn('"ui" = "agent_board/_assets/ui"', raw)
+            return
+
+        data = tomllib.loads(raw)
+        bs = data["build-system"]
+        self.assertEqual(bs["build-backend"], "hatchling.build")
+        self.assertTrue(any("hatchling" in req for req in bs["requires"]))
+
+        proj = data["project"]
+        self.assertEqual(proj["name"], "agent-board")
+        self.assertEqual(proj["requires-python"], ">=3.9")
+        self.assertEqual(proj["dependencies"], [])
+        self.assertEqual(proj["scripts"], {"agent-board": "agent_board.cli:main"})
+
+        wheel = data["tool"]["hatch"]["build"]["targets"]["wheel"]
+        self.assertEqual(wheel["packages"], ["agent_board"])
+        fi = wheel["force-include"]
+        self.assertEqual(fi["index.html"], "agent_board/_assets/index.html")
+        self.assertEqual(fi["brief.html"], "agent_board/_assets/brief.html")
+        self.assertEqual(fi["ui"], "agent_board/_assets/ui")
+
+        sdist_inc = set(data["tool"]["hatch"]["build"]["targets"]["sdist"]["include"])
+        for req_path in ("/agent_board", "/index.html", "/brief.html", "/ui", "/pyproject.toml", "/LICENSE"):
+            self.assertIn(req_path, sdist_inc)
+
+    def test_static_asset_path_precedence_and_packaged_serving(self):
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from agent_board import server, state
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pkg_assets = root / "_assets"
+            (pkg_assets / "ui").mkdir(parents=True)
+            (pkg_assets / "index.html").write_text("<!-- packaged index -->\n", encoding="utf-8")
+            (pkg_assets / "brief.html").write_text("<!-- packaged brief -->\n", encoding="utf-8")
+            (pkg_assets / "ui" / "board_ui.js").write_text("/* packaged ui */\n", encoding="utf-8")
+
+            serve_root = root / "state"
+            serve_root.mkdir()
+            (serve_root / "sessions.json").write_text("{}", encoding="utf-8")
+
+            with mock.patch.object(server, "_PKG_ASSETS_DIR", pkg_assets), \
+                 mock.patch.object(state, "ROOT", serve_root):
+                self.assertEqual(server._static_asset_path("index.html"), pkg_assets / "index.html")
+                self.assertEqual(server._static_asset_path("ui/board_ui.js"), pkg_assets / "ui/board_ui.js")
+                self.assertEqual(server._static_asset_path("ui/board.css"), state.CODE_DIR / "ui/board.css")
+
+                def _handler(*args, **kwargs):
+                    return server.SafeBoardHandler(*args, directory=str(serve_root), **kwargs)
+
+                httpd = server._ReusableThreadingHTTPServer(("127.0.0.1", 0), _handler)
+                port = httpd.server_address[1]
+                t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                t.start()
+                try:
+                    base = f"http://127.0.0.1:{port}/"
+                    with urllib.request.urlopen(base) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("<!-- packaged index -->", resp.read().decode("utf-8"))
+                    with urllib.request.urlopen(base + "brief.html") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("<!-- packaged brief -->", resp.read().decode("utf-8"))
+                    with urllib.request.urlopen(base + "ui/board_ui.js") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("text/javascript", resp.headers.get("Content-Type", ""))
+                        self.assertIn("/* packaged ui */", resp.read().decode("utf-8"))
+                    with urllib.request.urlopen(base + "ui/board.css") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("text/css", resp.headers.get("Content-Type", ""))
+
+                    # Local workspace override in state.ROOT still takes precedence
+                    (serve_root / "index.html").write_text("<!-- local override -->\n", encoding="utf-8")
+                    with urllib.request.urlopen(base) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("<!-- local override -->", resp.read().decode("utf-8"))
+
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(base + "ui/nonexistent.js")
+                    try:
+                        self.assertEqual(ctx.exception.code, 404)
+                    finally:
+                        ctx.exception.close()
+
+                    for blocked in ("sessions.json", "ui/../sessions.json", "ui/.env"):
+                        with self.assertRaises(urllib.error.HTTPError) as ctx:
+                            urllib.request.urlopen(base + blocked)
+                        try:
+                            self.assertEqual(ctx.exception.code, 403)
+                        finally:
+                            ctx.exception.close()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+                    t.join(timeout=2)
+
+    def test_resolve_root_console_script_and_symlink_precedence(self):
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from agent_board import state
+
+        clean_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("AGENT_BOARD_DIR", "BOARD_DIR")
+        }
+        nested = self.ws / "sub" / "deep"
+        nested.mkdir(parents=True)
+
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            # Installed console script finds ancestor .team-status/ from cwd
+            with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]), \
+                 mock.patch.object(pathlib.Path, "cwd", return_value=nested):
+                resolved = state._resolve_root(invoked_file=None)
+                self.assertEqual(resolved, self.state.resolve())
+                self.assertNotIn("fake-venv", str(resolved))
+
+            # Fallback without any ancestor .team-status/ uses <cwd>/.team-status, never venv/bin
+            with tempfile.TemporaryDirectory() as isolated_td:
+                isolated = pathlib.Path(isolated_td) / "fresh"
+                isolated.mkdir()
+                has_ancestor = any((p / ".team-status").is_dir() for p in (isolated, *isolated.parents))
+                if not has_ancestor:
+                    with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]), \
+                         mock.patch.object(pathlib.Path, "cwd", return_value=isolated):
+                        fallback = state._resolve_root(invoked_file=None)
+                        self.assertEqual(fallback, (isolated / ".team-status").resolve())
+                        self.assertNotIn("fake-venv", str(fallback))
+
+            # Symlinked console script inside .team-status/board resolves that .team-status/
+            with mock.patch.object(sys, "argv", [str(self.state / "board")]), \
+                 mock.patch.object(pathlib.Path, "cwd", return_value=pathlib.Path("/")):
+                self.assertEqual(state._resolve_root(invoked_file=None), self.state)
+
+            # Direct board shim symlink preserves symlink parent
+            self.assertEqual(state._resolve_root(invoked_file=str(self.state / "board")), self.state)
+
+        # AGENT_BOARD_DIR overrides everything
+        explicit = self.ws / "explicit-state"
+        with mock.patch.dict(os.environ, {**clean_env, "AGENT_BOARD_DIR": str(explicit)}, clear=True), \
+             mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]):
+            self.assertEqual(state._resolve_root(invoked_file=None), explicit.resolve())
+
+    def test_ensure_server_command_selection_and_board_pid_matching(self):
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from agent_board import server, state
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            fake_state = root / ".team-status"
+            fake_state.mkdir()
+            wheel_site_packages = root / "site-packages"
+            wheel_site_packages.mkdir()
+
+            spawned = []
+            listening = {"ready": False}
+
+            class _FakeSocket:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def settimeout(self, _t):
+                    pass
+
+                def connect_ex(self, _addr):
+                    return 0 if listening["ready"] else 1
+
+            def _fake_popen(cmd, **_kwargs):
+                spawned.append(cmd)
+                listening["ready"] = True
+                return mock.MagicMock()
+
+            # Wheel layout (no repo-root board script): spawns `-m agent_board _httpd`
+            with mock.patch.object(state, "ROOT", fake_state), \
+                 mock.patch.object(state, "CODE_DIR", wheel_site_packages), \
+                 mock.patch.object(server, "ensure_links"), \
+                 mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                 mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen):
+                port = server._ensure_server()
+                self.assertEqual(spawned[-1], [sys.executable, "-m", "agent_board", "_httpd", str(port)])
+
+            # Repo/editable layout (board script exists): spawns `board _httpd`
+            (wheel_site_packages / "board").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            listening["ready"] = False
+            with mock.patch.object(state, "ROOT", fake_state), \
+                 mock.patch.object(state, "CODE_DIR", wheel_site_packages), \
+                 mock.patch.object(server, "ensure_links"), \
+                 mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                 mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen):
+                port = server._ensure_server()
+                self.assertEqual(
+                    spawned[-1],
+                    [sys.executable, str(wheel_site_packages / "board"), "_httpd", str(port)],
+                )
+
+        # _is_board_pid matches `-m agent_board _httpd` and rejects unrelated commands
+        fake_proc = mock.MagicMock()
+        fake_proc.exists.return_value = True
+        fake_proc.read_bytes.return_value = b"/tmp/venv/bin/python3\x00-m\x00agent_board\x00_httpd\x008765\x00"
+        with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
+            self.assertTrue(server._is_board_pid(99999))
+
+        fake_proc.read_bytes.return_value = b"/usr/bin/python3\x00-m\x00http.server\x008000\x00"
+        with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
+            self.assertFalse(server._is_board_pid(99999))
 
 
 if __name__ == "__main__":

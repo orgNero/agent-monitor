@@ -27,9 +27,17 @@ STATIC_ASSETS = frozenset({
 })
 
 
+_PKG_ASSETS_DIR = pathlib.Path(__file__).resolve().parent / "_assets"
+
+
 def _static_asset_path(rel_path):
     """Resolve a bundled static UI asset path (single chokepoint for packaging)."""
+    pkg_asset = _PKG_ASSETS_DIR / rel_path
+    if pkg_asset.is_file():
+        return pkg_asset
     return state.CODE_DIR / rel_path
+
+
 SECRET_NAME_PATTERNS = (
     "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore",
     "*.secret", "*.secret.*", "secrets.*",
@@ -115,7 +123,7 @@ def _is_path_allowed(url_parts, fs_path):
     except OSError:
         return False
 
-    # Allow static UI assets served from CODE_DIR
+    # Allow static UI assets served from packaged _assets/ or CODE_DIR
     rel = "/".join(url_parts)
     if rel in STATIC_ASSETS:
         code_asset = _static_asset_path(rel).resolve()
@@ -352,8 +360,14 @@ def _ensure_server(restart=False, exclude_batch=None):
         port_file.write_text(str(port) + "\n")
         env = dict(os.environ)
         env["AGENT_BOARD_DIR"] = str(state.ROOT)
+        board_script = state.CODE_DIR / "board"
+        cmd = (
+            [sys.executable, str(board_script), "_httpd", str(port)]
+            if board_script.is_file()
+            else [sys.executable, "-m", "agent_board", "_httpd", str(port)]
+        )
         subprocess.Popen(
-            [sys.executable, str(state.CODE_DIR / "board"), "_httpd", str(port)],
+            cmd,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=env, start_new_session=True,
         )

@@ -46,12 +46,12 @@ Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime
 
 ### State Directory Resolution
 
-`board` determines its runtime state directory (`ROOT`) in this order:
+`board` / `agent-board` determines its runtime state directory (`ROOT`) in this order:
 1. `AGENT_BOARD_DIR` (or `BOARD_DIR`) environment variable, if set.
 2. Parent directory of the invoked symlink (e.g. `<workspace>/.team-status/board` → `<workspace>/.team-status`).
-3. When invoked directly from inside the `agent-board` git repo, walks up from `cwd` looking for `.team-status/`.
+3. When invoked via the installed `agent-board` CLI (or directly from the `agent-board` git repo), walks up from `cwd` looking for `.team-status/`, falling back to `<cwd>/.team-status` for installed CLIs.
 
-Static UI assets (`index.html`, `brief.html`) are served from the `agent-board` code directory automatically even if only `board` is symlinked.
+Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically from the packaged wheel assets (or the `agent-board` code directory in editable/symlink setups) even if only `board` is symlinked.
 
 ### Environment Variables
 
@@ -67,6 +67,20 @@ Static UI assets (`index.html`, `brief.html`) are served from the `agent-board` 
 ---
 
 ## Wiring Into a Workspace
+
+### Install as a CLI (`uv` / `pipx` / `pip`)
+
+`agent-board` is pure Python stdlib (`>=3.9`, zero runtime dependencies) and exposes the `agent-board` command with static UI assets bundled in the wheel:
+
+```bash
+uv tool install /path/to/agent-board    # or: pipx install /path/to/agent-board
+# Editable install for local development:
+pip install -e /path/to/agent-board
+
+# Run from inside any workspace (uses ancestor .team-status/ or <cwd>/.team-status)
+agent-board check
+agent-board monitor
+```
 
 ### 1. Link `agent-board` into your workspace
 

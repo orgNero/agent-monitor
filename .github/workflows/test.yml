@@ -31,3 +31,69 @@ jobs:
           node-version: "22"
       - name: Run frontend unit tests
         run: node --test tests/test_board_ui.mjs
+
+  package:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify wheel and editable installs in clean venvs
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, urllib.request
+
+          repo = pathlib.Path.cwd().resolve()
+          expected = {
+              "": ("text/html", "/ui/board.css"),
+              "brief.html": ("text/html", "/ui/brief.css"),
+              "ui/board.css": ("text/css", ""),
+              "ui/board_logic.js": ("text/javascript", ""),
+              "ui/board_ui.js": ("text/javascript", "Workspace monitor"),
+              "ui/brief.css": ("text/css", ""),
+              "ui/brief_ui.js": ("text/javascript", ""),
+          }
+
+          for mode, install_args in (("wheel", [str(repo)]), ("editable", ["-e", str(repo)])):
+              with tempfile.TemporaryDirectory() as td:
+                  root = pathlib.Path(td)
+                  venv = root / "venv"
+                  ws = root / "workspace"
+                  (ws / ".team-status").mkdir(parents=True)
+                  subprocess.run(["python3", "-m", "venv", str(venv)], check=True)
+                  pip = venv / "bin" / "pip"
+                  cli = venv / "bin" / "agent-board"
+                  subprocess.run([str(pip), "install", *install_args], check=True)
+
+                  env = {
+                      k: v for k, v in os.environ.items()
+                      if k not in ("AGENT_BOARD_DIR", "BOARD_DIR", "BOARD_BATCH", "PYTHONPATH")
+                  }
+                  chk = subprocess.run(
+                      [str(cli), "check"], cwd=str(ws), env=env,
+                      capture_output=True, text=True, check=True,
+                  )
+                  assert "CHECK: OK" in chk.stdout, f"{mode} check failed: {chk.stdout}"
+                  try:
+                      mon = subprocess.run(
+                          [str(cli), "monitor"], cwd=str(ws), env=env,
+                          capture_output=True, text=True, check=True,
+                      )
+                      url = mon.stdout.strip()
+                      assert url.startswith("http://127.0.0.1:"), f"{mode} bad url: {url!r}"
+                      for rel, (mime, token) in expected.items():
+                          with urllib.request.urlopen(url + rel, timeout=5) as resp:
+                              assert resp.status == 200, f"{mode} {rel} status {resp.status}"
+                              ct = resp.headers.get("Content-Type", "")
+                              assert mime in ct, f"{mode} {rel} mime {ct!r}"
+                              body = resp.read().decode("utf-8")
+                              if token:
+                                  assert token in body, f"{mode} {rel} missing {token!r}"
+                  finally:
+                      subprocess.run([str(cli), "stop"], cwd=str(ws), env=env, check=True)
+              print(f"OK: {mode} install verified")
+          PY

@@ -48,15 +48,23 @@ def _resolve_root(invoked_file=None):
     env = os.environ.get("AGENT_BOARD_DIR") or os.environ.get("BOARD_DIR")
     if env:
         return pathlib.Path(env).expanduser().resolve()
-    target = invoked_file if invoked_file else (sys.argv[0] if sys.argv and sys.argv[0] else str(CODE_DIR / "board"))
-    invoked_parent = pathlib.Path(os.path.abspath(str(target))).parent
-    if invoked_parent.resolve() == CODE_DIR and (CODE_DIR / ".git").exists():
-        cwd = pathlib.Path.cwd()
-        for base in (cwd, *cwd.parents):
-            cand = base / ".team-status"
-            if cand.is_dir():
-                return cand.resolve()
-    return invoked_parent
+    invoked_parent = None
+    if invoked_file is not None:
+        invoked_parent = pathlib.Path(os.path.abspath(str(invoked_file))).parent
+        if invoked_parent.resolve() != CODE_DIR:
+            return invoked_parent
+    elif sys.argv and sys.argv[0]:
+        argv_parent = pathlib.Path(os.path.abspath(sys.argv[0])).parent
+        if argv_parent.name == ".team-status":
+            return argv_parent
+    cwd = pathlib.Path.cwd()
+    for base in (cwd, *cwd.parents):
+        cand = base / ".team-status"
+        if cand.is_dir():
+            return cand.resolve()
+    if invoked_parent is not None:
+        return invoked_parent
+    return (cwd / ".team-status").resolve()
 
 
 def configure_paths(invoked_file=None):

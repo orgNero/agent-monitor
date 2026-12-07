@@ -103,3 +103,37 @@ tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
 .drawer-meta h3{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6c7484;margin:0 0 4px}
 .drawer-meta ul{font-size:12px}
 .warn-pill{display:inline-block;margin-left:6px;font-size:10.5px;color:#ff7b86;font-weight:600}
+
+/* ── EX-IDEA-014: responsive monitor layout (CSS-only; desktop ≥701px unchanged) ──
+   Column pruning is scoped per table with :has() hooks because nth-child indices
+   collide across tables of different widths. If a thead changes, update both the
+   rule and its cited source line. `.wrap{overflow-x:auto}` (line 8) stays the
+   safety net for any table that still overflows. */
+@media (max-width:700px){
+  table{min-width:0}
+  .drawer-box table{min-width:0}
+  .filters{flex-wrap:wrap}
+  .kpi-card{flex:1 1 45%}
+  /* tap targets */
+  .flt,.copy{padding:6px 12px;min-height:32px}
+  .sec-toggle{min-height:32px}
+  tr.lane-row td,tr.team-row td{padding:9px 10px}
+  /* 10-col lane + drawer tables (board_ui.js:118, board_ui.js:264):
+     keep #, State, Branch; hide Items, Brief, Worktree, Evidence, Note, Tokens, Session */
+  table:has(> thead > tr > th:nth-child(10)) :is(th,td):nth-child(n+2):not(:nth-child(3)):not(:nth-child(5)){display:none}
+  /* all-teams table (board_ui.js:298): keep Run, Status, Lanes/Activity, Updated;
+     hide Repos, Items/Task, Tokens, Session */
+  table:has(tr.team-row) :is(th:nth-child(3),th:nth-child(5),th:nth-child(6),th:nth-child(8),td:nth-child(3),td:nth-child(5),td:nth-child(6),td:nth-child(8)){display:none}
+  /* merge-queue table (board_ui.js:125): keep #, Age; hide the rest */
+  table:has(#merge-queue) :is(th,td):nth-child(n+2):not(:nth-child(7)){display:none}
+  /* item table (board_logic.js:464, rows carry td.id>b at board_logic.js:455):
+     keep Item, States, Age; hide Owners, Lanes, Evidence */
+  table:has(td.id > b) :is(th:nth-child(2),th:nth-child(3),th:nth-child(5),td:nth-child(2),td:nth-child(3),td:nth-child(5)){display:none}
+}
+@media (max-width:420px){
+  .kpi-card{flex-basis:100%}
+  /* 10-col lane + drawer tables (board_ui.js:118, board_ui.js:264):
+     keep #, State only (≤700px rule already hid the others) */
+  table:has(> thead > tr > th:nth-child(10)) :is(th,td):nth-child(5){display:none}
+}
+/* No transitions/animations are introduced, so no prefers-reduced-motion block is needed. */

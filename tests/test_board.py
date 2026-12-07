@@ -1288,6 +1288,163 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, f"out={r.stdout}\nerr={r.stderr}")
         self.assertIn("CHECK: OK", r.stdout)
 
+    def _backdate_lanes(self, batch, at_ms=None, hb_ms=None, session=None, lane_ids=None):
+        sp = self.state / batch / "status.json"
+        doc = json.loads(sp.read_text())
+        for lane in doc.get("lanes") or []:
+            if lane_ids is not None and lane.get("id") not in lane_ids:
+                continue
+            if at_ms is not None:
+                lane["at"] = at_ms
+            if hb_ms is not None:
+                lane["heartbeat_at"] = hb_ms
+            if session is not None:
+                lane["session"] = session
+        sp.write_text(json.dumps(doc))
+
+    def test_alert_stuck_lane_recorded_in_index(self):
+        self.run_board(
+            "init", "--batch", "20261207-0900", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_alert_stuck",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl_alert_stuck", sid="ses_alert_stuck")
+        backdated = int(time.time() * 1000) - 20 * 60 * 1000
+        self._backdate_lanes("20261207-0900", at_ms=backdated, lane_ids={"A"})
+        # Only lane A is backdated; lane B stays fresh and must not alert
+        self.run_board("index")
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = idx.get("alerts") or []
+        self.assertEqual(len(alerts), 1)
+        rec = alerts[0]
+        self.assertEqual(rec["batch"], "20261207-0900")
+        self.assertEqual(rec["lane"], "A")
+        self.assertEqual(rec["kind"], "team")
+        self.assertEqual(rec["reason"], "stuck")
+        self.assertEqual(rec["since"], backdated)
+
+    def test_alert_terminal_states_and_done_batches_never_alert(self):
+        self.run_board(
+            "init", "--batch", "20261207-0901", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102; C=BUG-103",
+            sid="ses_alert_term",
+        )
+        self.run_board("A=d:deadbeef", sid="ses_alert_term")
+        self.run_board("B=x", sid="ses_alert_term")
+        self.run_board("C=e", sid="ses_alert_term")
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--base", "main@aaa111",
+            "--task", "done batch alerts", "--id", "agent-alert-done", sid="ses_alert_agent",
+        )
+        self.run_board("agent", "done", "--evidence", "cafebabe", sid="ses_alert_agent")
+        old = int(time.time() * 1000) - 60 * 60 * 1000
+        for batch in ("20261207-0901", "agent-alert-done"):
+            self._backdate_lanes(batch, at_ms=old, hb_ms=old, session="ses_ghost")
+        self.run_board("index")
+        idx = json.loads((self.state / "batches.json").read_text())
+        self.assertEqual(idx.get("alerts") or [], [])
+
+    def test_alert_heartbeat_and_dead_session_escalation(self):
+        self.run_board(
+            "init", "--batch", "20261207-0902", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_alert_hb",
+        )
+        self.run_board("A=r", sid="ses_alert_hb")
+        self.run_board("B=r", "--session", "B", "ses_impl_alert_hb", sid="ses_alert_hb")
+        old = int(time.time() * 1000) - 10 * 60 * 1000
+        self._backdate_lanes("20261207-0902", hb_ms=old)
+        self.run_board("index")
+        idx = json.loads((self.state / "batches.json").read_text())
+        by_lane = {a["lane"]: a for a in idx.get("alerts") or []}
+        self.assertEqual(set(by_lane), {"A", "B"})
+        for lane in ("A", "B"):
+            self.assertEqual(by_lane[lane]["reason"], "heartbeat")
+            self.assertEqual(by_lane[lane]["since"], old)
+        # A dead watcher pid file escalates the session-owned lane to dead-session;
+        # the session-less lane stays a plain heartbeat alert
+        (self.state / ".opencode-watcher.pid").write_text("999999\n")
+        self.run_board("index")
+        idx = json.loads((self.state / "batches.json").read_text())
+        by_lane = {a["lane"]: a for a in idx.get("alerts") or []}
+        self.assertEqual(by_lane["B"]["reason"], "dead-session")
+        self.assertEqual(by_lane["B"]["since"], old)
+        self.assertEqual(by_lane["A"]["reason"], "heartbeat")
+
+    def test_alert_cooldown_carryover_and_webhook_allowlist(self):
+        import http.server
+
+        received = []
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                received.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/hook"
+
+        self.run_board(
+            "init", "--batch", "20261207-0903", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101",
+            sid="ses_alert_cool",
+        )
+        self.run_board("A=r:secret-evidence-text", sid="ses_alert_cool")
+        self.run_board("--note", "A", "secret-note-text", sid="ses_alert_cool")
+        backdated = int(time.time() * 1000) - 20 * 60 * 1000
+        self._backdate_lanes("20261207-0903", at_ms=backdated)
+
+        self.run_board("index", extra_env={"BOARD_ALERT_WEBHOOK_URL": url})
+        self.assertEqual(len(received), 1)
+        payload = received[0]
+        self.assertEqual(
+            set(payload), {"text", "batch", "lane", "kind", "reason", "since", "age_ms"},
+        )
+        self.assertEqual(payload["reason"], "stuck")
+        self.assertEqual(payload["batch"], "20261207-0903")
+        self.assertEqual(payload["lane"], "A")
+        blob = json.dumps(payload)
+        self.assertNotIn("secret-evidence-text", blob)
+        self.assertNotIn("secret-note-text", blob)
+        idx1 = json.loads((self.state / "batches.json").read_text())
+        alerts1 = idx1.get("alerts") or []
+        self.assertEqual(len(alerts1), 1)
+        self.assertIsInstance(alerts1[0].get("notified_at"), int)
+
+        # Second run within the cooldown: no re-notify, notified_at carried forward
+        self.run_board("index", extra_env={"BOARD_ALERT_WEBHOOK_URL": url})
+        self.assertEqual(len(received), 1)
+        idx2 = json.loads((self.state / "batches.json").read_text())
+        alerts2 = idx2.get("alerts") or []
+        self.assertEqual(len(alerts2), 1)
+        self.assertEqual(alerts2[0]["notified_at"], alerts1[0]["notified_at"])
+
+    def test_alert_unreachable_webhook_never_fails_board(self):
+        self.run_board(
+            "init", "--batch", "20261207-0904", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101",
+            sid="ses_alert_res",
+        )
+        self.run_board("A=r", sid="ses_alert_res")
+        backdated = int(time.time() * 1000) - 20 * 60 * 1000
+        self._backdate_lanes("20261207-0904", at_ms=backdated)
+        # Port 1 on loopback refuses connections; board index must still exit 0
+        self.run_board(
+            "index",
+            extra_env={"BOARD_ALERT_WEBHOOK_URL": "http://127.0.0.1:1/hook"},
+        )
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = idx.get("alerts") or []
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["reason"], "stuck")
+
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_board"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]
@@ -1533,6 +1690,120 @@ class AgentBoardTest(unittest.TestCase):
         fake_proc.read_bytes.return_value = b"/usr/bin/python3\x00-m\x00http.server\x008000\x00"
         with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
             self.assertFalse(server._is_board_pid(99999))
+
+    def _make_git_repo(self):
+        repo = self.ws / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            r = subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, f"git {args}: {r.stderr}")
+            return r.stdout.strip()
+
+        git("init", "-b", "main")
+        (repo / "f.txt").write_text("one\n", encoding="utf-8")
+        git("add", "f.txt")
+        git("commit", "-m", "one")
+        return repo
+
+    def _git_head(self, repo):
+        r = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_verify_base_ok_records_evidence(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("VERIFY: A ok", r.stdout)
+        self.assertIn("VERIFY: 1 ok, 0 moved, 0 unknown", r.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lane = doc["lanes"][0]
+        self.assertEqual(lane["state"], "d")
+        self.assertEqual(lane["verify"]["result"], "ok")
+        self.assertEqual(lane["verify"]["branch"], "main")
+        self.assertEqual(lane["verify"]["pinned"], sha)
+        self.assertEqual(lane["verify"]["base_tip"], sha)
+        self.assertTrue(any(h.get("kind") == "verify" for h in lane["history"]))
+
+    def test_verify_base_moved_is_advisory(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        (repo / "f.txt").write_text("two\n", encoding="utf-8")
+        r = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com",
+             "add", "f.txt"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com",
+             "commit", "-m", "two"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("WARN", res.stdout)
+        self.assertIn("moved", res.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lane = doc["lanes"][0]
+        self.assertEqual(lane["state"], "d")
+        self.assertEqual(lane["verify"]["result"], "moved")
+
+    def test_verify_base_lane_and_unknown(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1; C=TH-2", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", "--lane", "A", sid="ses_lead_1")
+        self.assertIn("VERIFY: 1 ok, 0 moved, 0 unknown", r.stdout)
+        r = self.run_board("verify-base", "B", "--lane", "C", sid="ses_lead_1")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("VERIFY: C unknown", r.stdout)
+        self.assertIn("VERIFY: 0 ok, 0 moved, 1 unknown", r.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["C"]["state"], "q")
+        self.assertEqual(lanes["C"]["verify"]["result"], "unknown")
+        self.assertEqual(lanes["C"]["verify"]["reason"], "repo path unresolved")
+
+    def test_verify_base_missing_batch_dies(self):
+        r = self.run_board("verify-base", "NOPE", expect=2)
+        self.assertIn("no board at", r.stderr)
+        self.run_board("verify-base", expect=2)
+
+    def test_verify_base_no_ready_lanes(self):
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", "main@aaa111",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("no lanes ready to merge", r.stdout)
 
 
 if __name__ == "__main__":

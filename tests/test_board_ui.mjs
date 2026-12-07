@@ -43,6 +43,7 @@ import {
   laneTableRows,
   normalizeRepos,
   partitionBatches,
+  renderAlertRecords,
   renderAlerts,
   renderDecisions,
   renderHealth,
@@ -60,6 +61,8 @@ import {
   worktreeRel,
   wtCell,
 } from '../ui/board_logic.js';
+
+import { readyToMergeLanes, mergeQueueRows } from '../ui/board_logic.js';
 
 describe('constants alignment', () => {
   it('matches Python state thresholds and terminal states', () => {
@@ -746,6 +749,48 @@ describe('item/repo table rendering', () => {
   });
 });
 
+describe('renderAlertRecords', () => {
+  const now = 1_700_000_000_000;
+
+  it('renders nothing for empty or missing alert lists', () => {
+    assert.equal(renderAlertRecords(undefined, now), '');
+    assert.equal(renderAlertRecords(null, now), '');
+    assert.equal(renderAlertRecords([], now), '');
+  });
+
+  it('renders one alert div per record with reason-specific class, label, and age', () => {
+    const html = renderAlertRecords([
+      { batch: 't1', lane: 'A', kind: 'team', reason: 'stuck', since: now - 20 * 60 * 1000 },
+      { batch: 't1', lane: 'B', kind: 'team', reason: 'heartbeat', since: now - 10 * 60 * 1000 },
+      { batch: 's2', lane: 'A', kind: 'ship', reason: 'dead-session', since: now - 30 * 60 * 1000 },
+    ], now);
+    assert.equal(html.split('<div class="alert').length - 1, 3);
+    assert.ok(html.includes('<div class="alert warn"><b>STUCK:</b> [team] t1/A (20m ago)</div>'));
+    assert.ok(html.includes('<div class="alert warn"><b>HEARTBEAT STALE:</b> [team] t1/B (10m ago)</div>'));
+    assert.ok(html.includes('<div class="alert err"><b>DEAD SESSION:</b> [ship] s2/A (30m ago)</div>'));
+  });
+
+  it('defaults kind to team, omits age without since, and falls back for unknown reasons', () => {
+    const html = renderAlertRecords([
+      { batch: 't1', lane: 'A', reason: 'stuck' },
+      { batch: 't2', lane: 'B', kind: 'agent', reason: 'weird', since: now - 5 * 60 * 1000 },
+    ], now);
+    assert.ok(html.includes('<div class="alert warn"><b>STUCK:</b> [team] t1/A</div>'));
+    assert.ok(html.includes('<div class="alert warn"><b>ALERT:</b> [agent] t2/B (5m ago)</div>'));
+  });
+
+  it('escapes batch, lane, and kind (XSS-safe)', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const html = renderAlertRecords(
+      [{ batch: XSS, lane: XSS, kind: XSS, reason: 'dead-session', since: now - 60 * 1000 }],
+      now,
+    );
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="'));
+    assert.ok(html.includes('&lt;script&gt;'));
+  });
+});
+
 describe('XSS escaping & path traversal hardening', () => {
   const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
 
@@ -931,5 +976,81 @@ describe('renderHealth', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     // Payload is path-free by contract; renderHealth never emits '/'-joined targets
     assert.ok(!html.includes('/home/'));
+  });
+});
+
+describe('merge-readiness queue', () => {
+  const now = 1_700_000_000_000;
+
+  it('readyToMergeLanes filters to done lanes with evidence, oldest first', () => {
+    const doc = {
+      lanes: [
+        { id: 'A', state: 'd', evidence: 'aaa1111', at: now - 3600_000 },
+        { id: 'B', state: 'r', evidence: '', at: now - 7200_000 },
+        { id: 'C', state: 'd', evidence: '', at: now - 1000 },
+        { id: 'D', state: 'd', evidence: 'bbb2222', at: now - 60_000 },
+        { id: 'E', state: 'e', evidence: 'ccc3333', at: now - 5000 },
+      ],
+    };
+    assert.deepEqual(readyToMergeLanes(doc).map(l => l.id), ['A', 'D']);
+    assert.deepEqual(readyToMergeLanes(null), []);
+    assert.deepEqual(readyToMergeLanes({}), []);
+    assert.deepEqual(readyToMergeLanes({ lanes: 'nope' }), []);
+  });
+
+  it('mergeQueueRows emits verify chips for ok/moved/unknown/never, sorted by age', () => {
+    const doc = {
+      lanes: [
+        { id: 'A', state: 'd', evidence: 'aaa', at: now - 100, verify: { result: 'ok', reason: '' } },
+        { id: 'B', state: 'd', evidence: 'bbb', at: now - 200, verify: { result: 'moved', reason: 'base moved after registration' } },
+        { id: 'C', state: 'd', evidence: 'ccc', at: now - 300, verify: { result: 'unknown', reason: 'no base registered' } },
+        { id: 'D', state: 'd', evidence: 'ddd', at: now - 400 },
+        { id: 'Z', state: 'r', evidence: 'zzz', at: now - 500 },
+      ],
+    };
+    const html = mergeQueueRows(doc, 'B1', now);
+    assert.ok(html.includes('s-verify-ok'));
+    assert.ok(html.includes('s-verify-moved'));
+    assert.ok(html.includes('verify unknown'));
+    assert.ok(html.includes('never verified'));
+    assert.ok(!html.includes('>Z<'));
+    assert.ok(html.indexOf('D') < html.indexOf('A'), 'oldest lane first');
+    assert.ok(html.includes('data-copy="board --batch B1 A=e"'));
+    assert.ok(html.includes('aaa'));
+  });
+
+  it('mergeQueueRows escapes XSS payloads', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const doc = {
+      lanes: [{
+        id: XSS, state: 'd', evidence: XSS, at: now, branch: XSS,
+        worktree: '/x/.worktrees/' + XSS,
+        verify: { result: 'ok', reason: XSS },
+      }],
+    };
+    const html = mergeQueueRows(doc, XSS, now);
+    assert.ok(!html.includes('<script>'), 'leaked <script>');
+    assert.ok(!html.includes('" onclick="'), 'leaked attribute injection');
+    assert.ok(html.includes('&lt;script&gt;'));
+  });
+
+  it('mergeQueueRows returns empty string for empty docs', () => {
+    assert.equal(mergeQueueRows(null, 'B', now), '');
+    assert.equal(mergeQueueRows({}, 'B', now), '');
+    assert.equal(mergeQueueRows({ lanes: [] }, 'B', now), '');
+  });
+
+  it('historyRow renders verify events', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { t: '12:00:00', at: now, kind: 'verify', result: 'ok' },
+        { t: '12:01:00', at: now + 60_000, kind: 'verify', result: 'moved' },
+      ],
+    };
+    const html = historyRow(lane, {});
+    assert.ok(html.includes('>verify</span>'));
+    assert.ok(html.includes('base ok'));
+    assert.ok(html.includes('base moved'));
   });
 });

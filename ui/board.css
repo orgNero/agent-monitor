@@ -29,6 +29,8 @@ tr.hist-row td{padding:0;background:#0e1015;border-bottom:1px solid #242935}
 .hist-k{color:#6c7484;margin-right:4px}
 .s-dec{background:#1e2a38;color:#8fb7ff}
 .s-pulse{background:#1a1e28;color:#7f8a9c}
+.s-verify-ok{background:#173322;color:#5ed68a}
+.s-verify-moved{background:#3a1a1e;color:#ff7b86}
 .act{margin-top:3px;font-size:11px;color:#8b93a1;max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .act .hb{color:#5d6472;margin-left:5px}
 .act .hb.warn{color:#f5c451}

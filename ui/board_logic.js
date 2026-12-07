@@ -595,6 +595,9 @@ export function historyRow(l, s) {
         main = `<span class="b s-dec">decision</span> <span>${esc(ev.text || '')}</span>`;
       } else if (ev.kind === 'pulse') {
         main = `<span class="b s-pulse">pulse</span> <span class="dim">${esc(ev.text || '')}</span>`;
+      } else if (ev.kind === 'verify') {
+        main = `<span class="b s-pulse">verify</span> <span class="dim">base ${esc(ev.result || '?')}</span>` +
+          (ev.reason ? ` <span class="dim">${esc(ev.reason)}</span>` : '');
       } else if (ev.from) {
         main = `${badge(ev.from)} <span class="dim">→</span> ${badge(ev.state)}`;
       } else {
@@ -675,6 +678,23 @@ export function statusBadges(b, live, now = Date.now()) {
   return html;
 }
 
+export const ALERT_RECORD_LABELS = {
+  'dead-session': ['DEAD SESSION', 'err'],
+  heartbeat: ['HEARTBEAT STALE', 'warn'],
+  stuck: ['STUCK', 'warn'],
+};
+
+export function renderAlertRecords(alerts, now = Date.now()) {
+  const list = Array.isArray(alerts) ? alerts : [];
+  return list.map(a => {
+    const rec = a && typeof a === 'object' ? a : {};
+    const [label, cls] = ALERT_RECORD_LABELS[rec.reason] || ['ALERT', 'warn'];
+    const age = rec.since ? ago(rec.since, now) : '';
+    return `<div class="alert ${cls}"><b>${esc(label)}:</b> [${esc(rec.kind || 'team')}] ` +
+      `${esc(rec.batch)}/${esc(rec.lane)}${age ? ' (' + esc(age) + ')' : ''}</div>`;
+  }).join('');
+}
+
 export function renderAlerts(dupItems, sharedRepos, repoOwners) {
   const alertHtml = [];
   if (dupItems && dupItems.length) {
@@ -738,4 +758,39 @@ export function renderNotes(notes) {
   return n.length
     ? n.map(x => `<li>${esc(x.text)}</li>`).join('')
     : '<li class="dim">none recorded</li>';
+}
+
+export function readyToMergeLanes(doc) {
+  const lanes = (doc && Array.isArray(doc.lanes)) ? doc.lanes : [];
+  return lanes
+    .filter(l => l.state === 'd' && l.evidence)
+    .sort((a, b) => (a.at || 0) - (b.at || 0));
+}
+
+export function verifyChip(l) {
+  const v = l && l.verify;
+  if (!v || typeof v !== 'object') return '<span class="b s-pulse">never verified</span>';
+  const title = v.reason ? ` title="${esc(v.reason)}"` : '';
+  if (v.result === 'ok') return `<span class="b s-verify-ok"${title}>verify ok</span>`;
+  if (v.result === 'moved') return `<span class="b s-verify-moved"${title}>verify moved</span>`;
+  return `<span class="b s-pulse"${title}>verify unknown</span>`;
+}
+
+export function mergeQueueRows(doc, batch, now = Date.now()) {
+  const lanes = readyToMergeLanes(doc);
+  if (!lanes.length) return '';
+  const multi = Boolean(doc && doc.repos && Object.keys(doc.repos).length > 1);
+  return lanes.map(l => {
+    const cmd = `board --batch ${batch} ${l.id}=e`;
+    return `<tr>
+<td class="id">${esc(l.id)}</td>
+<td class="items">${itemsCell(l, doc, multi)}</td>
+<td class="branch">${esc(l.branch || '—')}</td>
+<td>${wtCell(l)}</td>
+<td class="ev">${esc(l.evidence)}</td>
+<td>${verifyChip(l)}</td>
+<td><span class="dim" data-ago="${esc(l.at || 0)}">${esc(ago(l.at, now))}</span></td>
+<td><button class="copy" data-copy="${esc(cmd)}" title="copy merge command">${esc(cmd)}</button></td>
+</tr>`;
+  }).join('');
 }

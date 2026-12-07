@@ -30,7 +30,9 @@ PROJECT_USAGE = "[--json]"
 
 
 def _expand_path(value, base):
-    path = pathlib.Path(value).expanduser()
+    # Shell semantics: expandvars first (an unresolved $VAR stays literal),
+    # then expanduser, then absolutize against base.
+    path = pathlib.Path(os.path.expandvars(value)).expanduser()
     if not path.is_absolute():
         path = base / path
     try:
@@ -267,7 +269,7 @@ def load_project_profile():
     elif not isinstance(index_raw, str) or not index_raw.strip():
         state.die(f"invalid project profile at {path}: issues.index must be a non-empty string")
     else:
-        index = str(pathlib.Path(index_raw).expanduser())
+        index = str(_expand_path(index_raw, workspace_root))
 
     id_regex = _profile_get(raw, "issues.id_regex")
     if id_regex is not None and (not isinstance(id_regex, str) or not id_regex.strip()):
@@ -294,14 +296,14 @@ def load_project_profile():
     else:
         closeout_doc = str(_expand_path(closeout_doc_raw, workspace_root))
 
-    briefs_dir = pathlib.Path(_profile_get(raw, "briefs.dir")).expanduser()
+    briefs_dir = _expand_path(_profile_get(raw, "briefs.dir"), workspace_root)
     archive = _profile_get(raw, "briefs.archive_dir")
     if archive is None:
         archive_dir = briefs_dir / "_archive"
     elif not isinstance(archive, str) or not archive.strip():
         state.die(f"invalid project profile at {path}: briefs.archive_dir must be a non-empty string")
     else:
-        archive_dir = pathlib.Path(archive).expanduser()
+        archive_dir = _expand_path(archive, workspace_root)
     repos = raw.get("repos", {})
     if not isinstance(repos, dict):
         state.die(f"invalid project profile at {path}: repos must be an object")
@@ -316,7 +318,7 @@ def load_project_profile():
         "board": {"root": str(board_root)},
         "issues": {
             "adapter": _profile_get(raw, "issues.adapter"),
-            "root": str(pathlib.Path(_profile_get(raw, "issues.root")).expanduser()),
+            "root": str(_expand_path(_profile_get(raw, "issues.root"), workspace_root)),
             "layout": layout,
             "state_field": state_field,
             "open_states": open_states,

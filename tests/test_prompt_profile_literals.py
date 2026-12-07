@@ -60,6 +60,7 @@ FORBIDDEN = (
     "prompts/_archive",
 )
 ABSOLUTE_HOME = re.compile(r"/home/[^/\s]+/")
+MNT_DRIVE = re.compile(r"/mnt/[a-zA-Z]/")
 LEFTOVER_TOKEN = re.compile(r"\{\{[^}]+\}\}")
 VENDOR_MODEL_RE = re.compile(r"\b(?:claude-|gpt-|gemini-|openai/|anthropic/)", re.IGNORECASE)
 FORBIDDEN_RUNTIME_LITERALS = (
@@ -131,6 +132,34 @@ ALL_PROMPTS = PROMPTS + (
     "workflows/canonical/roles/reviewer.md",
     "workflows/canonical/roles/explorer.md",
 )
+
+
+class SkillTemplateLiteralGuardTest(unittest.TestCase):
+    """EX-IDEA-030: zero personal-path literals across prompts AND skill assets.
+
+    Scans canonical prompts plus the feature-brief skill's SKILL.md, resource
+    templates, and scripts. ``tests/`` is excluded on purpose: synthetic
+    fixtures there legitimately contain ``/mnt/c/Users/x/``-style literals.
+    """
+
+    def scan_targets(self):
+        yield from sorted((WORKFLOWS / "canonical" / "roles").glob("*.md"))
+        yield from sorted((WORKFLOWS / "canonical" / "commands").glob("*.md"))
+        yield WORKFLOWS / "skills" / "feature-brief" / "SKILL.md"
+        yield from sorted((WORKFLOWS / "skills" / "feature-brief" / "resources").glob("*.md"))
+        yield from sorted((WORKFLOWS / "skills" / "feature-brief" / "scripts").glob("*.py"))
+
+    def test_no_absolute_home_or_mnt_drive_literals(self):
+        for path in self.scan_targets():
+            rel = path.relative_to(REPO_DIR)
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(rel=str(rel)):
+                for pattern in (ABSOLUTE_HOME, MNT_DRIVE):
+                    match = pattern.search(text)
+                    self.assertIsNone(
+                        match,
+                        f"{rel} contains personal path literal {match.group(0) if match else ''}",
+                    )
 
 
 class PromptToolchainNeutralityTest(unittest.TestCase):

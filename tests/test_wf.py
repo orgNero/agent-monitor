@@ -1,5 +1,7 @@
 """Tests for workflows/wf.py (stdlib only, no live services)."""
 
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -7,10 +9,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 WF = REPO_DIR / "workflows" / "wf.py"
 BOARD = REPO_DIR / "board"
+
+# In-process import for unit-level helpers (the CLI itself stays subprocess-only).
+if str(REPO_DIR / "workflows") not in sys.path:
+    sys.path.insert(0, str(REPO_DIR / "workflows"))
+import wf as wf_module  # noqa: E402
 
 
 def git(cwd, *args):
@@ -654,6 +662,41 @@ class WfTestCase(unittest.TestCase):
         self.assertIn(f"REMOVE: {worktree}", proc.stdout)
         self.assertIn("PRUNED: 1 worktrees, 1 branches", proc.stdout)
         self.assertFalse(worktree.exists())
+
+
+class LinkEnvDegradationTest(unittest.TestCase):
+    """EX-IDEA-030: link_env bootstrap warn-and-skips when symlinks fail."""
+
+    def _fixture(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = pathlib.Path(td.name)
+        repo_path = root / "repo"
+        (repo_path / ".venv").mkdir(parents=True)
+        wt_path = root / "wt"
+        wt_path.mkdir()
+        return repo_path, wt_path
+
+    def test_link_env_warns_and_skips_on_symlink_failure(self):
+        repo_path, wt_path = self._fixture()
+        out = io.StringIO()
+        with unittest.mock.patch.object(
+            pathlib.Path, "symlink_to", side_effect=OSError("no symlink privilege")
+        ), contextlib.redirect_stdout(out):
+            skipped = wf_module._link_env_into_worktree(repo_path, wt_path, [".venv"])
+        self.assertEqual(skipped, [".venv"])
+        self.assertIn("LINK_ENV_SKIP: .venv", out.getvalue())
+        self.assertIn("no symlink privilege", out.getvalue())
+        self.assertFalse((wt_path / ".venv").exists())
+
+    def test_link_env_happy_path_still_links(self):
+        repo_path, wt_path = self._fixture()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            skipped = wf_module._link_env_into_worktree(repo_path, wt_path, [".venv"])
+        self.assertEqual(skipped, [])
+        self.assertTrue((wt_path / ".venv").is_symlink())
+        self.assertIn("LINK_ENV: .venv ->", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -76,7 +76,9 @@ def die(message: str, code: int = 2) -> None:
 
 
 def _abs(value: str | os.PathLike[str], base: Path) -> Path:
-    path = Path(value).expanduser()
+    # Shell semantics: expandvars first (an unresolved $VAR stays literal),
+    # then expanduser, then absolutize against base.
+    path = Path(os.path.expandvars(value)).expanduser()
     if not path.is_absolute():
         path = base / path
     return path.resolve()
@@ -786,6 +788,30 @@ def _unlink_link_env(profile: dict, name: str, path: Path) -> None:
                 pass
 
 
+def _link_env_into_worktree(repo_path: Path, wt_path: Path, rels: list[str]) -> list[str]:
+    """Symlink each ``link_env`` rel into the worktree; warn-and-skip on failure.
+
+    Returns the rels that could not be linked (e.g. Windows without Developer
+    Mode cannot create symlinks); the worktree bootstrap degrades instead of
+    dying so the rest of ``worktree add`` still succeeds.
+    """
+    skipped: list[str] = []
+    for rel in rels:
+        src = repo_path / rel
+        dest = wt_path / rel
+        if not src.exists() or os.path.lexists(dest):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dest.symlink_to(src, target_is_directory=src.is_dir())
+        except OSError as exc:
+            print(f"LINK_ENV_SKIP: {rel} ({exc})")
+            skipped.append(rel)
+            continue
+        print(f"LINK_ENV: {rel} -> {src}")
+    return skipped
+
+
 def cmd_worktree_add(args: argparse.Namespace) -> int:
     _check_component("batch", args.batch)
     _check_component("repo", args.repo)
@@ -819,17 +845,7 @@ def cmd_worktree_add(args: argparse.Namespace) -> int:
         die(f"git worktree add failed for {branch}", 1)
 
     if not args.no_link_env:
-        for rel in _link_env_names(profile, args.repo):
-            src = repo_path / rel
-            dest = path / rel
-            if not src.exists() or os.path.lexists(dest):
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                dest.symlink_to(src, target_is_directory=src.is_dir())
-            except OSError as exc:
-                die(f"cannot link {rel} into {path}: {exc}", 1)
-            print(f"LINK_ENV: {rel} -> {src}")
+        _link_env_into_worktree(repo_path, path, _link_env_names(profile, args.repo))
 
     print(f"WORKTREE: {path}")
     print(f"BRANCH: {branch}")

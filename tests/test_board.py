@@ -1345,6 +1345,53 @@ class AgentBoardTest(unittest.TestCase):
         self.assertTrue(data["issues"]["forbid_wikilinks"])
         self.assertTrue(data["repos"]["demo"]["readonly"])
 
+    def test_project_profile_expands_env_vars_in_paths(self):
+        # EX-IDEA-030: profile path fields expand $ENV_VAR before ~ expansion.
+        self._write_project_profile(
+            issues={
+                "adapter": "obsidian-frontmatter",
+                "root": "$EX30_VAULT/issues",
+                "layout": "flat",
+                "index": "$EX30_VAULT/search.db",
+            },
+            briefs={"dir": "$EX30_BRIEFS", "archive_dir": "$EX30_ARCHIVE"},
+            worktrees={"root": "$EX30_WT"},
+        )
+        data = json.loads(self.run_board(
+            "project", "--json",
+            extra_env={
+                "EX30_VAULT": str(self.ws / "vault"),
+                "EX30_BRIEFS": str(self.briefs),
+                "EX30_ARCHIVE": str(self.briefs / "_archive"),
+                "EX30_WT": str(self.wt),
+            },
+            expect=0,
+        ).stdout)
+        self.assertEqual(
+            data["issues"]["root"], str((self.ws / "vault" / "issues").resolve())
+        )
+        self.assertEqual(
+            data["issues"]["index"], str((self.ws / "vault" / "search.db").resolve())
+        )
+        self.assertEqual(data["briefs"], {
+            "dir": str(self.briefs.resolve()),
+            "archive_dir": str((self.briefs / "_archive").resolve()),
+        })
+        self.assertEqual(data["worktrees"], {"root": str(self.wt.resolve())})
+
+        # An unset $VAR stays literal (standard shell semantics, no fail-closed).
+        self._write_project_profile(
+            issues={
+                "adapter": "obsidian-frontmatter",
+                "root": "$EX30_UNSET/issues",
+                "layout": "flat",
+            },
+        )
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(
+            data["issues"]["root"], str((self.ws / "$EX30_UNSET" / "issues").resolve())
+        )
+
     def test_project_profile_new_keys_fail_closed(self):
         base_issues = {
             "adapter": "obsidian-frontmatter",

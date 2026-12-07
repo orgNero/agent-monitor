@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -50,7 +51,9 @@ class Profile:
 
 
 def _abs(value: str | Path, base: Path) -> Path:
-    path = Path(value).expanduser()
+    # Shell semantics: expandvars first (an unresolved $VAR stays literal),
+    # then expanduser, then absolutize against base.
+    path = Path(os.path.expandvars(value)).expanduser()
     if not path.is_absolute():
         path = base / path
     return path.resolve()
@@ -67,7 +70,7 @@ def _profile_get(raw: dict | None, dotted: str) -> object:
 
 def load_project_json(path: str) -> tuple[dict, Path]:
     """Read a project profile; only ``issues.root`` is required here."""
-    p = Path(path).expanduser()
+    p = Path(os.path.expandvars(path)).expanduser()
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except OSError as exc:

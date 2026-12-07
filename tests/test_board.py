@@ -222,6 +222,80 @@ class AgentBoardTest(unittest.TestCase):
         )
         self.assertIn("unknown agent start flag", r.stderr)
 
+    def test_retry_failed_lane_resets_to_queued_and_clears_ownership(self):
+        self.run_board(
+            "init", "--batch", "20261203-1000", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-1; B=BUG-2",
+            sid="ses_lead",
+        )
+        # Lane A: implement with a bound session + worktree, pulse, then fail
+        self.run_board(
+            "A=r", "--session", "A", "ses_impl", "--worktree", "A", str(self.wt),
+            sid="ses_lead",
+        )
+        self.run_board("pulse", "failing", sid="ses_impl")
+        # Raw x update leaves stale session/evidence behind (the bug retry fixes)
+        self.run_board("A=x:cafe123", sid="ses_lead")
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        wt_before = lanes["A"]["worktree"]
+
+        # Ownership: a different session cannot retry a lane owned by ses_impl
+        r = self.run_board(
+            "retry", "A", "--batch", "20261203-1000", sid="ses_other", expect=2,
+        )
+        self.assertIn("does not own lane", r.stderr)
+
+        # Fail-closed control: unknown flags die
+        r = self.run_board(
+            "retry", "A", "--batch", "20261203-1000", "--keep-sesion",
+            sid="ses_impl", expect=2,
+        )
+        self.assertIn("unknown retry flag", r.stderr)
+
+        # Happy path: retry resets x -> q and clears stale evidence/session/heartbeat
+        r = self.run_board(
+            "retry", "A", "--batch", "20261203-1000", "--note", "resolved",
+            sid="ses_impl",
+        )
+        self.assertIn("A=q (retried)", r.stdout)
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        a = lanes["A"]
+        self.assertEqual(a["state"], "q")
+        for key in ("session", "heartbeat_at", "activity", "evidence"):
+            self.assertNotIn(key, a)
+        self.assertEqual(a["items"], "BUG-1")
+        self.assertEqual(a["worktree"], wt_before)
+        self.assertEqual(a.get("note", ""), "")  # --note goes on the event only
+        kinds = [ev.get("kind") for ev in a["history"]]
+        self.assertEqual(kinds[0], "init")
+        self.assertEqual(len(kinds), 5)  # init, r, pulse, x, retry — append-only
+        retry_ev = a["history"][-1]
+        self.assertEqual(
+            (retry_ev["kind"], retry_ev["state"], retry_ev["from"]),
+            ("retry", "q", "x"),
+        )
+        self.assertEqual(retry_ev["note"], "resolved")
+        self.assertEqual(retry_ev["session"], "ses_impl")
+
+        # Non-failed lane dies naming its current state
+        r = self.run_board("retry", "B", sid="ses_lead", expect=2)
+        self.assertIn("state 'q'", r.stderr)
+
+        # --keep-session: a failed lane keeps its session binding
+        self.run_board("B=r", "--session", "B", "ses_impl2", sid="ses_lead")
+        self.run_board("B=x", sid="ses_lead")
+        self.run_board(
+            "retry", "B", "--batch", "20261203-1000", "--keep-session",
+            sid="ses_impl2",
+        )
+        doc = json.loads((self.state / "20261203-1000" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        b = lanes["B"]
+        self.assertEqual(b["state"], "q")
+        self.assertEqual(b["session"], "ses_impl2")
+
     def test_http_serving_with_symlinked_assets_and_dotfile_blocking(self):
         # Start isolated server on this temp state dir
         self.run_board(
@@ -2140,6 +2214,77 @@ class AgentBoardTest(unittest.TestCase):
         )
         r = self.run_board("verify-base", "B", sid="ses_lead_1")
         self.assertIn("no lanes ready to merge", r.stdout)
+
+    def test_doctor_clean_workspace_exits_0(self):
+        self.run_board(
+            "init", "--batch", "20261207-1300", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_doc_clean",
+        )
+        idx_before = (self.state / "batches.json").stat().st_mtime_ns
+        r = self.run_board("doctor")
+        self.assertIn("doctor: 0 error(s), 0 warning(s)", r.stdout)
+        # Doctor is strictly read-only: the index must not be touched
+        self.assertEqual((self.state / "batches.json").stat().st_mtime_ns, idx_before)
+        payload = json.loads(self.run_board("doctor", "--json").stdout)
+        self.assertEqual(payload["counts"], {"error": 0, "warning": 0})
+        self.assertEqual(payload["findings"], [])
+        self.assertIsInstance(payload["ts"], int)
+
+    def test_doctor_unknown_flag_exits_2(self):
+        r = self.run_board("doctor", "--jsonn", expect=2)
+        self.assertIn("unknown doctor flag", r.stderr)
+
+    def test_doctor_dangling_session_warning(self):
+        (self.state / "sessions.json").write_text(json.dumps({"ses_x": "no-such-batch"}))
+        r = self.run_board("doctor")
+        self.assertIn("dangling-session", r.stdout)
+        self.assertIn("doctor: 0 error(s), 1 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json").stdout)
+        self.assertEqual(payload["counts"], {"error": 0, "warning": 1})
+        self.assertEqual([f["check"] for f in payload["findings"]], ["dangling-session"])
+        finding = payload["findings"][0]
+        self.assertEqual(finding["severity"], "warning")
+        self.assertEqual(finding["batch"], "no-such-batch")
+
+    def test_doctor_missing_worktree_error(self):
+        self.run_board(
+            "init", "--batch", "20261207-1301", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_doc_wt",
+        )
+        sp = self.state / "20261207-1301" / "status.json"
+        doc = json.loads(sp.read_text())
+        doc["lanes"][0]["worktree"] = str(self.ws / "gone-worktree")
+        sp.write_text(json.dumps(doc))
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("missing-path", r.stdout)
+        self.assertIn("20261207-1301", r.stdout)
+        self.assertIn("doctor: 1 error(s), 0 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 0})
+        finding = payload["findings"][0]
+        self.assertEqual((finding["check"], finding["batch"], finding["lane"]),
+                         ("missing-path", "20261207-1301", "A"))
+
+    def test_doctor_broken_symlink_error(self):
+        (self.state / "briefs").symlink_to(self.ws / "missing-briefs-target")
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("broken-link", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 0})
+        self.assertEqual(payload["findings"][0]["check"], "broken-link")
+
+    def test_doctor_malformed_status_doc_error(self):
+        (self.state / "20261207-1302").mkdir()
+        (self.state / "20261207-1302" / "status.json").write_text("{")
+        (self.state / "20261207-1303").mkdir()  # orphan dir, no status.json
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("malformed-status", r.stdout)
+        self.assertIn("orphan-batch", r.stdout)
+        self.assertIn("doctor: 1 error(s), 1 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 1})
+        by_sev = {f["severity"]: f["check"] for f in payload["findings"]}
+        self.assertEqual(by_sev, {"error": "malformed-status", "warning": "orphan-batch"})
 
 
 if __name__ == "__main__":

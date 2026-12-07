@@ -7,6 +7,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board serve [--restart] [batch]              # start/reuse server, print batch URL
   board stop                                   # stop the board server
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
+  board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
   board check [--items "..."] [--repo R]       # check active runs & overlaps
   board index                                  # rebuild batches.json index
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
@@ -19,6 +20,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P] [--lane L]
   board agent done [--batch B] [--evidence E] [--note T] [--lane L]
   board agent fail [--batch B] [--note T] [--evidence E] [--lane L]
+  board retry LANE [--batch B] [--note T] [--keep-session]  # reset failed (x) lane to queued
   board pulse [--batch B] [--lane L] [--session S] [--model M] [--tokens-in N --tokens-out N] "<activity>"
   board usage [--batch B] [--lane L] [--session S] [--model M] --in N --out N [--cache N] [--reasoning N]
              [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
@@ -39,7 +41,7 @@ import os
 import sys
 import time
 
-from . import commands, health, profile, server, state, telemetry, verify
+from . import commands, doctor, health, profile, retry, server, state, telemetry, verify
 
 
 def main(argv=None):
@@ -56,12 +58,16 @@ def main(argv=None):
         return server.cmd_monitor(argv[1:])
     if argv[0] == "health":
         return health.cmd_health(argv[1:])
+    if argv[0] == "doctor":
+        return doctor.cmd_doctor(argv[1:])
     if argv[0] == "init":
         return commands.cmd_init(argv[1:])
     if argv[0] == "register":
         return commands.cmd_register(argv[1:])
     if argv[0] == "agent":
         return commands.cmd_agent(argv[1:])
+    if argv[0] == "retry":
+        return retry.cmd_retry(argv[1:])
     if argv[0] == "pulse":
         return telemetry.cmd_pulse(argv[1:])
     if argv[0] == "usage":

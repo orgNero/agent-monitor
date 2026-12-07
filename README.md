@@ -417,6 +417,8 @@ lanes and has no dependency model: nothing auto-advances when another lane reach
 
 Lanes at `d` with evidence appear in the batch view's **Ready to merge** queue (oldest first), showing their `board verify-base` status (`ok` / `moved` / `unknown` / never verified).
 
+Failed lanes can be reset with `board retry LANE [--batch B] [--note T] [--keep-session]`: it moves `x` → `q`, clears stale `evidence`/`activity`/`heartbeat_at`/`session` (unless `--keep-session`), keeps `items`/`brief`/`branch`/`worktree`, and appends a `retry` history event — history is never truncated.
+
 ---
 
 ## Development & Testing

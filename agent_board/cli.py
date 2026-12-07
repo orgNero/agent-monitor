@@ -19,6 +19,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P] [--lane L]
   board agent done [--batch B] [--evidence E] [--note T] [--lane L]
   board agent fail [--batch B] [--note T] [--evidence E] [--lane L]
+  board retry LANE [--batch B] [--note T] [--keep-session]  # reset failed (x) lane to queued
   board pulse [--batch B] [--lane L] [--session S] [--model M] [--tokens-in N --tokens-out N] "<activity>"
   board usage [--batch B] [--lane L] [--session S] [--model M] --in N --out N [--cache N] [--reasoning N]
              [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
@@ -39,7 +40,7 @@ import os
 import sys
 import time
 
-from . import commands, health, profile, server, state, telemetry, verify
+from . import commands, health, profile, retry, server, state, telemetry, verify
 
 
 def main(argv=None):
@@ -62,6 +63,8 @@ def main(argv=None):
         return commands.cmd_register(argv[1:])
     if argv[0] == "agent":
         return commands.cmd_agent(argv[1:])
+    if argv[0] == "retry":
+        return retry.cmd_retry(argv[1:])
     if argv[0] == "pulse":
         return telemetry.cmd_pulse(argv[1:])
     if argv[0] == "usage":

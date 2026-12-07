@@ -2064,6 +2064,77 @@ class AgentBoardTest(unittest.TestCase):
         r = self.run_board("verify-base", "B", sid="ses_lead_1")
         self.assertIn("no lanes ready to merge", r.stdout)
 
+    def test_doctor_clean_workspace_exits_0(self):
+        self.run_board(
+            "init", "--batch", "20261207-1300", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_doc_clean",
+        )
+        idx_before = (self.state / "batches.json").stat().st_mtime_ns
+        r = self.run_board("doctor")
+        self.assertIn("doctor: 0 error(s), 0 warning(s)", r.stdout)
+        # Doctor is strictly read-only: the index must not be touched
+        self.assertEqual((self.state / "batches.json").stat().st_mtime_ns, idx_before)
+        payload = json.loads(self.run_board("doctor", "--json").stdout)
+        self.assertEqual(payload["counts"], {"error": 0, "warning": 0})
+        self.assertEqual(payload["findings"], [])
+        self.assertIsInstance(payload["ts"], int)
+
+    def test_doctor_unknown_flag_exits_2(self):
+        r = self.run_board("doctor", "--jsonn", expect=2)
+        self.assertIn("unknown doctor flag", r.stderr)
+
+    def test_doctor_dangling_session_warning(self):
+        (self.state / "sessions.json").write_text(json.dumps({"ses_x": "no-such-batch"}))
+        r = self.run_board("doctor")
+        self.assertIn("dangling-session", r.stdout)
+        self.assertIn("doctor: 0 error(s), 1 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json").stdout)
+        self.assertEqual(payload["counts"], {"error": 0, "warning": 1})
+        self.assertEqual([f["check"] for f in payload["findings"]], ["dangling-session"])
+        finding = payload["findings"][0]
+        self.assertEqual(finding["severity"], "warning")
+        self.assertEqual(finding["batch"], "no-such-batch")
+
+    def test_doctor_missing_worktree_error(self):
+        self.run_board(
+            "init", "--batch", "20261207-1301", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_doc_wt",
+        )
+        sp = self.state / "20261207-1301" / "status.json"
+        doc = json.loads(sp.read_text())
+        doc["lanes"][0]["worktree"] = str(self.ws / "gone-worktree")
+        sp.write_text(json.dumps(doc))
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("missing-path", r.stdout)
+        self.assertIn("20261207-1301", r.stdout)
+        self.assertIn("doctor: 1 error(s), 0 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 0})
+        finding = payload["findings"][0]
+        self.assertEqual((finding["check"], finding["batch"], finding["lane"]),
+                         ("missing-path", "20261207-1301", "A"))
+
+    def test_doctor_broken_symlink_error(self):
+        (self.state / "briefs").symlink_to(self.ws / "missing-briefs-target")
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("broken-link", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 0})
+        self.assertEqual(payload["findings"][0]["check"], "broken-link")
+
+    def test_doctor_malformed_status_doc_error(self):
+        (self.state / "20261207-1302").mkdir()
+        (self.state / "20261207-1302" / "status.json").write_text("{")
+        (self.state / "20261207-1303").mkdir()  # orphan dir, no status.json
+        r = self.run_board("doctor", expect=1)
+        self.assertIn("malformed-status", r.stdout)
+        self.assertIn("orphan-batch", r.stdout)
+        self.assertIn("doctor: 1 error(s), 1 warning(s)", r.stdout)
+        payload = json.loads(self.run_board("doctor", "--json", expect=1).stdout)
+        self.assertEqual(payload["counts"], {"error": 1, "warning": 1})
+        by_sev = {f["severity"]: f["check"] for f in payload["findings"]}
+        self.assertEqual(by_sev, {"error": "malformed-status", "warning": "orphan-batch"})
+
 
 if __name__ == "__main__":
     unittest.main()

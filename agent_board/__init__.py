@@ -1,5 +1,5 @@
 """Internal stdlib package for the workspace-wide agent status board."""
-from . import cli, commands, profile, retry, server, state, telemetry
+from . import cli, commands, doctor, profile, retry, server, state, telemetry
 from .cli import main
 from .profile import load_project_profile
 from .server import SafeBoardHandler
@@ -12,6 +12,7 @@ __all__ = [
     "cli",
     "commands",
     "configure_paths",
+    "doctor",
     "load_project_profile",
     "main",
     "profile",

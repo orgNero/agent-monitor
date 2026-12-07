@@ -11,6 +11,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board index                                  # rebuild batches.json index
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
+  board verify-base <batch> [--lane L]         # advisory base-SHA check for done lanes (records lane.verify)
   board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--allow-overlap]
   board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
   board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--allow-overlap]
@@ -38,7 +39,7 @@ import os
 import sys
 import time
 
-from . import commands, health, profile, server, state, telemetry
+from . import commands, health, profile, server, state, telemetry, verify
 
 
 def main(argv=None):
@@ -75,6 +76,8 @@ def main(argv=None):
         return commands.cmd_gc(argv[1:])
     if argv[0] == "project":
         return commands.cmd_project(argv[1:])
+    if argv[0] == "verify-base":
+        return verify.cmd_verify_base(argv[1:])
     if "--batch" in argv:
         i = argv.index("--batch")
         if i + 1 >= len(argv):

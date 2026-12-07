@@ -13,8 +13,10 @@ import {
   kindBadge,
   laneSummaryCell,
   laneTableRows,
+  mergeQueueRows,
   normalizeRepos,
   partitionBatches,
+  readyToMergeLanes,
   renderAlertRecords,
   renderAlerts,
   renderDecisions,
@@ -71,6 +73,13 @@ function initSingleBatch(batch) {
 </table>
 </div>
 <div class="sec">
+<h2 id="merge-queue-hdr">Ready to merge</h2>
+<div class="wrap"><table>
+<thead><tr><th>#</th><th>Items</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Verify</th><th>Age</th><th>Merge</th></tr></thead>
+<tbody id="merge-queue"><tr><td colspan="8" class="dim">waiting for status.json…</td></tr></tbody>
+</table></div>
+</div>
+<div class="sec">
 <h2>Decisions</h2>
 <ul id="decisions"><li class="dim">none recorded</li></ul>
 </div>
@@ -83,6 +92,10 @@ function initSingleBatch(batch) {
   function renderSingle() {
     if (!lastState) return;
     document.getElementById('rows').innerHTML = laneTableRows(lastState, lastMulti, '', openLanes);
+    const queue = readyToMergeLanes(lastState);
+    document.getElementById('merge-queue-hdr').textContent = `Ready to merge (${queue.length})`;
+    document.getElementById('merge-queue').innerHTML =
+      mergeQueueRows(lastState, batch, Date.now()) || '<tr><td colspan="8" class="dim">none</td></tr>';
     tickAges();
   }
   rerender = renderSingle;

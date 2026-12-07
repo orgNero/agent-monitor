@@ -6,7 +6,7 @@ import shutil
 import sys
 import time
 
-from . import profile, state
+from . import alerts, profile, state
 
 INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title"})
 INIT_USAGE = (
@@ -459,6 +459,7 @@ def cmd_check(a):
         print(f"CONFLICT: {state._format_item_hits(live_items)}")
         sys.exit(1)
     print("CHECK: OK")
+    alerts.print_active(now_ms)
 
 
 def cmd_show(a, batch):

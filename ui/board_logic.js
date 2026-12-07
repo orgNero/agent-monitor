@@ -479,6 +479,23 @@ export function statusBadges(b, live, now = Date.now()) {
   return html;
 }
 
+export const ALERT_RECORD_LABELS = {
+  'dead-session': ['DEAD SESSION', 'err'],
+  heartbeat: ['HEARTBEAT STALE', 'warn'],
+  stuck: ['STUCK', 'warn'],
+};
+
+export function renderAlertRecords(alerts, now = Date.now()) {
+  const list = Array.isArray(alerts) ? alerts : [];
+  return list.map(a => {
+    const rec = a && typeof a === 'object' ? a : {};
+    const [label, cls] = ALERT_RECORD_LABELS[rec.reason] || ['ALERT', 'warn'];
+    const age = rec.since ? ago(rec.since, now) : '';
+    return `<div class="alert ${cls}"><b>${esc(label)}:</b> [${esc(rec.kind || 'team')}] ` +
+      `${esc(rec.batch)}/${esc(rec.lane)}${age ? ' (' + esc(age) + ')' : ''}</div>`;
+  }).join('');
+}
+
 export function renderAlerts(dupItems, sharedRepos, repoOwners) {
   const alertHtml = [];
   if (dupItems && dupItems.length) {

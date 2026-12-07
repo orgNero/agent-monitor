@@ -15,6 +15,7 @@ import {
   laneTableRows,
   normalizeRepos,
   partitionBatches,
+  renderAlertRecords,
   renderAlerts,
   renderDecisions,
   renderHealth,
@@ -266,7 +267,8 @@ function initMonitor() {
     kpis.push(`<div class="filters">${flts}</div>`);
     document.getElementById('kpi').innerHTML = kpis.join('');
 
-    document.getElementById('alerts').innerHTML = renderAlerts(dupItems, sharedRepos, repoOwners);
+    document.getElementById('alerts').innerHTML =
+      renderAlerts(dupItems, sharedRepos, repoOwners) + renderAlertRecords((lastIndex || {}).alerts, now);
 
     const fActive = filterBatchesByKind(active, kindFilter);
     const fStale = filterBatchesByKind(stale, kindFilter);

@@ -38,6 +38,7 @@ import {
   laneTableRows,
   normalizeRepos,
   partitionBatches,
+  renderAlertRecords,
   renderAlerts,
   renderDecisions,
   renderHealth,
@@ -385,6 +386,48 @@ describe('batch derivation, overlap detection & filtering', () => {
     assert.deepEqual(filterBatchesByKind(active, 'team').map(b => b.batch), ['t1', 't2']);
     assert.deepEqual(filterBatchesByKind(active, 'agent').map(b => b.batch), ['a1']);
     assert.deepEqual(filterBatchesByKind(active, 'ship'), []);
+  });
+});
+
+describe('renderAlertRecords', () => {
+  const now = 1_700_000_000_000;
+
+  it('renders nothing for empty or missing alert lists', () => {
+    assert.equal(renderAlertRecords(undefined, now), '');
+    assert.equal(renderAlertRecords(null, now), '');
+    assert.equal(renderAlertRecords([], now), '');
+  });
+
+  it('renders one alert div per record with reason-specific class, label, and age', () => {
+    const html = renderAlertRecords([
+      { batch: 't1', lane: 'A', kind: 'team', reason: 'stuck', since: now - 20 * 60 * 1000 },
+      { batch: 't1', lane: 'B', kind: 'team', reason: 'heartbeat', since: now - 10 * 60 * 1000 },
+      { batch: 's2', lane: 'A', kind: 'ship', reason: 'dead-session', since: now - 30 * 60 * 1000 },
+    ], now);
+    assert.equal(html.split('<div class="alert').length - 1, 3);
+    assert.ok(html.includes('<div class="alert warn"><b>STUCK:</b> [team] t1/A (20m ago)</div>'));
+    assert.ok(html.includes('<div class="alert warn"><b>HEARTBEAT STALE:</b> [team] t1/B (10m ago)</div>'));
+    assert.ok(html.includes('<div class="alert err"><b>DEAD SESSION:</b> [ship] s2/A (30m ago)</div>'));
+  });
+
+  it('defaults kind to team, omits age without since, and falls back for unknown reasons', () => {
+    const html = renderAlertRecords([
+      { batch: 't1', lane: 'A', reason: 'stuck' },
+      { batch: 't2', lane: 'B', kind: 'agent', reason: 'weird', since: now - 5 * 60 * 1000 },
+    ], now);
+    assert.ok(html.includes('<div class="alert warn"><b>STUCK:</b> [team] t1/A</div>'));
+    assert.ok(html.includes('<div class="alert warn"><b>ALERT:</b> [agent] t2/B (5m ago)</div>'));
+  });
+
+  it('escapes batch, lane, and kind (XSS-safe)', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const html = renderAlertRecords(
+      [{ batch: XSS, lane: XSS, kind: XSS, reason: 'dead-session', since: now - 60 * 1000 }],
+      now,
+    );
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="'));
+    assert.ok(html.includes('&lt;script&gt;'));
   });
 });
 

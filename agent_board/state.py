@@ -260,6 +260,8 @@ def rebuild_index():
         "batches": rows,
         "thresholds": dict(THRESHOLDS),
     }
+    from . import alerts  # lazy: alerts imports state (health.py lazy-import precedent)
+    payload["alerts"] = alerts.evaluate_and_notify(now_ms)
     tmp = INDEX_FILE.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
     tmp.replace(INDEX_FILE)

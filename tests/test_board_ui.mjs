@@ -25,6 +25,7 @@ import {
   enc,
   esc,
   filterBatchesByKind,
+  filterBatchesByQuery,
   fmtChange,
   fmtDur,
   fmtTok,
@@ -45,6 +46,7 @@ import {
   sessionBtn,
   sessionCell,
   shouldWarnCache,
+  sortBatches,
   stateCell,
   statusBadges,
   sumUsage,
@@ -385,6 +387,155 @@ describe('batch derivation, overlap detection & filtering', () => {
     assert.deepEqual(filterBatchesByKind(active, 'team').map(b => b.batch), ['t1', 't2']);
     assert.deepEqual(filterBatchesByKind(active, 'agent').map(b => b.batch), ['a1']);
     assert.deepEqual(filterBatchesByKind(active, 'ship'), []);
+  });
+});
+
+describe('filterBatchesByQuery', () => {
+  const mk = over => ({
+    batch: 'b1', kind: 'team', title: '', note: '', evidence: '',
+    items: [], repos: {}, lead_sessions: [], ...over,
+  });
+
+  it('passes through empty, whitespace-only and null queries as a copy', () => {
+    const list = [mk({ batch: 'a' }), mk({ batch: 'b' })];
+    for (const q of ['', '   ', null, undefined]) {
+      const out = filterBatchesByQuery(list, q);
+      assert.deepEqual(out.map(b => b.batch), ['a', 'b']);
+      assert.notEqual(out, list, 'must return a new array, not the input');
+    }
+    assert.deepEqual(filterBatchesByQuery(null, 'x'), []);
+  });
+
+  it('matches batch id, kind, title, note, evidence, items, repos and lead sessions (index fields only)', () => {
+    const list = [
+      mk({
+        batch: '20261207-0820', kind: 'team', title: 'Search filters', note: 'fix the board',
+        evidence: 'smoke test', items: ['EX-IDEA-005'], repos: { 'agent-board': 'main' },
+        lead_sessions: ['ses-lead-1'],
+      }),
+      mk({ batch: 'other', kind: 'ship', title: 'Unrelated', items: ['BUG-9'], repos: { 'other-repo': 'dev' } }),
+    ];
+    assert.deepEqual(filterBatchesByQuery(list, '20261207').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ship').map(b => b.batch), ['other']);
+    assert.deepEqual(filterBatchesByQuery(list, 'fix the').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'smoke').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ex-idea').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'agent-board').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ses-lead').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'other-repo').map(b => b.batch), ['other']);
+  });
+
+  it('is case-insensitive and trims the query', () => {
+    const list = [mk({ batch: 'Alpha', title: 'MixedCase Title' })];
+    assert.deepEqual(filterBatchesByQuery(list, 'alpha').map(b => b.batch), ['Alpha']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ALPHA').map(b => b.batch), ['Alpha']);
+    assert.deepEqual(filterBatchesByQuery(list, '  mixedcase  ').map(b => b.batch), ['Alpha']);
+    assert.deepEqual(filterBatchesByQuery(list, 'MIXED CASE TITLE').map(b => b.batch), []);
+  });
+
+  it('matches lane id, note, session/sessions and brief via _doc', () => {
+    const list = [
+      mk({
+        batch: 'with-doc',
+        _doc: {
+          lanes: [
+            { id: 'implementer', note: 'worktree mode', session: 'ses-abc', brief: '/x/prompts/EX-IDEA-005.md' },
+            { id: 'reviewer', note: 'diff audit', sessions: ['ses-xyz'] },
+          ],
+        },
+      }),
+      mk({ batch: 'no-doc', lead_sessions: ['ses-index-only'] }),
+    ];
+    assert.deepEqual(filterBatchesByQuery(list, 'implementer').map(b => b.batch), ['with-doc']);
+    assert.deepEqual(filterBatchesByQuery(list, 'diff audit').map(b => b.batch), ['with-doc']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ses-abc').map(b => b.batch), ['with-doc']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ses-xyz').map(b => b.batch), ['with-doc']);
+    assert.deepEqual(filterBatchesByQuery(list, 'ex-idea-005').map(b => b.batch), ['with-doc']);
+    // index-only batches (no _doc) still match via lead_sessions
+    assert.deepEqual(filterBatchesByQuery(list, 'ses-index-only').map(b => b.batch), ['no-doc']);
+  });
+
+  it('returns an empty array on no match', () => {
+    const list = [mk({ batch: 'a', title: 'hello' }), mk({ batch: 'b', items: ['BUG-1'] })];
+    assert.deepEqual(filterBatchesByQuery(list, 'zzz-no-match'), []);
+  });
+
+  it('keeps HTML-metacharacter queries inert data (esc() renders them safely)', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const list = [mk({ batch: 'a', title: XSS })];
+    const hits = filterBatchesByQuery(list, XSS);
+    assert.equal(hits.length, 1);
+    const html = esc(hits[0].title);
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="'));
+    assert.deepEqual(filterBatchesByQuery(list, XSS + 'nope'), []);
+  });
+});
+
+describe('sortBatches', () => {
+  const mk = over => ({ batch: 'b', ts: 0, kind: 'team', lane_count: 0, tokens: null, ...over });
+
+  it('sorts by age (ts desc) with batch-ID asc tiebreak', () => {
+    const list = [
+      mk({ batch: 'b2', ts: 100 }),
+      mk({ batch: 'b1', ts: 200 }),
+      mk({ batch: 'b3', ts: 200 }),
+      mk({ batch: 'b0' }),
+    ];
+    assert.deepEqual(sortBatches(list, 'age').map(b => b.batch), ['b1', 'b3', 'b2', 'b0']);
+  });
+
+  it('sorts by tokens (in+out desc) with batch-ID asc tiebreak', () => {
+    const list = [
+      mk({ batch: 'a', tokens: { in: 100, out: 50 } }),
+      mk({ batch: 'b', tokens: { in: 1000, out: 0 } }),
+      mk({ batch: 'c', tokens: null }),
+      mk({ batch: 'd', tokens: { in: 1000, out: 0 } }),
+    ];
+    assert.deepEqual(sortBatches(list, 'tokens').map(b => b.batch), ['b', 'd', 'a', 'c']);
+  });
+
+  it('derives token totals from _doc usage via sumUsage when present', () => {
+    const list = [
+      mk({ batch: 'x', _doc: { usage: { s1: { in: 500, out: 200 } } } }),
+      mk({ batch: 'y', tokens: { in: 900, out: 900 } }),
+    ];
+    assert.deepEqual(sortBatches(list, 'tokens').map(b => b.batch), ['y', 'x']);
+  });
+
+  it('sorts by lane count desc with batch-ID asc tiebreak', () => {
+    const list = [
+      mk({ batch: 'a', lane_count: 2 }),
+      mk({ batch: 'b', lane_count: 5 }),
+      mk({ batch: 'c', lane_count: 5 }),
+      mk({ batch: 'd', lane_count: 0 }),
+    ];
+    assert.deepEqual(sortBatches(list, 'lanes').map(b => b.batch), ['b', 'c', 'a', 'd']);
+  });
+
+  it('sorts by kind asc with batch-ID asc tiebreak', () => {
+    const list = [
+      mk({ batch: 'z', kind: 'team' }),
+      mk({ batch: 'y', kind: 'agent' }),
+      mk({ batch: 'x', kind: 'ship' }),
+      mk({ batch: 'w', kind: 'agent' }),
+    ];
+    assert.deepEqual(sortBatches(list, 'kind').map(b => b.batch), ['w', 'y', 'x', 'z']);
+  });
+
+  it('falls back to age for unknown or missing keys and never mutates the input', () => {
+    const list = [
+      mk({ batch: 'b1', ts: 100 }),
+      mk({ batch: 'b2', ts: 300 }),
+      mk({ batch: 'b3', ts: 300 }),
+    ];
+    const snapshot = list.map(b => b.batch);
+    assert.deepEqual(sortBatches(list, 'bogus').map(b => b.batch), ['b2', 'b3', 'b1']);
+    assert.deepEqual(sortBatches(list).map(b => b.batch), ['b2', 'b3', 'b1']);
+    assert.deepEqual(sortBatches(list, null).map(b => b.batch), ['b2', 'b3', 'b1']);
+    assert.deepEqual(list.map(b => b.batch), snapshot, 'input array must not be mutated');
+    assert.deepEqual(sortBatches([], 'age'), []);
+    assert.deepEqual(sortBatches(null, 'tokens'), []);
   });
 });
 

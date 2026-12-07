@@ -462,13 +462,16 @@ class AgentBoardTest(unittest.TestCase):
             "--id", "agent-smoke", sid="ses_smoke",
         )
         url = self.run_board("monitor", sid="ses_smoke").stdout.strip()
-        # BLOCKED_ROOT_NAMES blocks the archive root name (single-part paths)
-        for blocked in ("archive", "archive/"):
+        # BLOCKED_ROOT_NAMES blocks the archive root name at any depth
+        for blocked in ("archive", "archive/", "archive/20261201-1200.json.gz"):
             try:
                 urllib.request.urlopen(url + blocked)
                 self.fail(f"expected 403 for /{blocked}")
             except urllib.error.HTTPError as e:
                 self.assertEqual(e.code, 403, f"/{blocked} should return 403")
+        # Positive regression: retained batch files still serve (allowed root)
+        with urllib.request.urlopen(url + "20261201-1210/status.json") as resp:
+            self.assertEqual(resp.status, 200)
 
     def test_harness_agnostic_sessions_and_generic_item_ids(self):
         # Claude Code session claims generic Jira & GitHub IDs; lowercase prose like phase-1 ignored

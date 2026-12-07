@@ -112,7 +112,7 @@ def _is_path_allowed(url_parts, fs_path):
     """Enforce dotfile/secret blocking and symlink containment within allowed roots."""
     if not url_parts:
         return True
-    if len(url_parts) == 1 and url_parts[0] in state.BLOCKED_ROOT_NAMES:
+    if url_parts[0] in state.BLOCKED_ROOT_NAMES:
         return False
     for part in url_parts:
         if part in ("", ".", "..") or "\\" in part or _is_secret_name(part):

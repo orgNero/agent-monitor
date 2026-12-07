@@ -832,6 +832,25 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(budget_events[-2]["text"], "budget warn: 80% of 2500000 tokens")
         self.assertEqual(budget_events[-1]["text"], "budget hard: 120% of 5 cost")
 
+    def test_budget_zero_rejected_fail_closed(self):
+        # register flag: --budget 0 dies (exit 2) and stores no status.json
+        r = self.run_board(
+            "register", "--kind", "ship", "--id", "20261207-1004",
+            "--repo", "app", "--items", "JIRA-92", "--budget", "0",
+            sid="ses_lead", expect=2,
+        )
+        self.assertIn("--budget must be > 0", r.stderr)
+        self.assertFalse((self.state / "20261207-1004" / "status.json").exists())
+        # global flag: --budget 0 dies and leaves an existing budget untouched
+        self.run_board(
+            "register", "--kind", "ship", "--id", "20261207-1005",
+            "--repo", "app", "--items", "JIRA-93", "--budget", "1000", sid="ses_lead",
+        )
+        r = self.run_board("--budget", "0", sid="ses_lead", expect=2)
+        self.assertIn("--budget must be > 0", r.stderr)
+        doc = json.loads((self.state / "20261207-1005" / "status.json").read_text())
+        self.assertEqual(doc["budget"], 1000)
+
     def test_unknown_flags_rejected_per_command(self):
         # init: typo fails closed and creates nothing
         r = self.run_board(

@@ -68,6 +68,33 @@ def record_cost(rec, prices):
     return total / 1e6
 
 
+def budget_totals(doc, prices):
+    """Sanitized budget limits plus in+out/cost totals for one batch doc.
+
+    Returns (budget, budget_cost, total_in_out, cost, has_cost): limits are
+    None when unset or non-positive; cost sums only priceable usage records.
+    Shared by telemetry._check_budget and alerts._budget_records.
+    """
+    budget = doc.get("budget")
+    if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
+        budget = None
+    budget_cost = doc.get("budget_cost")
+    if not isinstance(budget_cost, (int, float)) or isinstance(budget_cost, bool) or budget_cost <= 0:
+        budget_cost = None
+    total_in_out = 0
+    cost = 0.0
+    has_cost = False
+    for rec in (doc.get("usage") or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        total_in_out += int(rec.get("in") or 0) + int(rec.get("out") or 0)
+        rec_cost = record_cost(rec, prices)
+        if rec_cost is not None:
+            cost += rec_cost
+            has_cost = True
+    return budget, budget_cost, total_in_out, cost, has_cost
+
+
 def sum_usage(doc, prices=None):
     """Roll up a batch doc's usage records; None when nothing was recorded.
 

@@ -54,29 +54,11 @@ def _check_budget(d, lane_id, now, ts_str):
     `d["budget_state"]`; each first crossing appends one history event to the
     owning lane (LEAD when the session maps to no lane).
     """
-    budget = d.get("budget")
-    budget_cost = d.get("budget_cost")
-    if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
-        budget = None
-    if not isinstance(budget_cost, (int, float)) or isinstance(budget_cost, bool) or budget_cost <= 0:
-        budget_cost = None
+    from . import pricing
+    budget, budget_cost, total_in_out, cost, has_cost = pricing.budget_totals(
+        d, pricing.load_prices(state.ROOT))
     if budget is None and budget_cost is None:
         return
-    usage = d.get("usage") or {}
-    total_in_out = 0
-    cost = 0.0
-    has_cost = False
-    from . import pricing
-    prices = pricing.load_prices(state.ROOT)
-    for rec in usage.values():
-        if not isinstance(rec, dict):
-            continue
-        total_in_out += int(rec.get("in") or 0) + int(rec.get("out") or 0)
-        if prices:
-            rec_cost = pricing.record_cost(rec, prices)
-            if rec_cost is not None:
-                cost += rec_cost
-                has_cost = True
     bstate = d.get("budget_state") or {}
     lane = state.find_lane(d, lane_id) if lane_id != "LEAD" else None
     if lane is None:
@@ -114,9 +96,9 @@ def budget_fields(opts, doc):
         try:
             n = int(opts["budget"])
         except (TypeError, ValueError):
-            state.die(f"--budget needs a non-negative integer, got {opts['budget']!r}")
-        if n < 0:
-            state.die(f"--budget must be >= 0, got {n}")
+            state.die(f"--budget needs a positive integer, got {opts['budget']!r}")
+        if n <= 0:
+            state.die(f"--budget must be > 0, got {n}")
         doc["budget"] = n
     if opts.get("budget_cost") is not None:
         try:

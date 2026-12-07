@@ -24,7 +24,8 @@ WEBHOOK_ENV = "BOARD_ALERT_WEBHOOK_URL"
 DESKTOP_ENV = "BOARD_ALERT_DESKTOP"
 NOTIFY_TIMEOUT_S = 2
 
-# reason -> (monitor banner label, css class); single source for the UI mapping
+# reason -> (label, css class); advisory only — the UI mapping lives in
+# ui/board_logic.js ALERT_RECORD_LABELS
 REASON_LABELS = {
     "stuck": ("STUCK", "warn"),
     "heartbeat": ("HEARTBEAT STALE", "warn"),
@@ -129,31 +130,16 @@ def _budget_records(now_ms):
     for bid, doc in state.iter_batches():
         if doc.get("done") or not state.is_live_batch(doc, now_ms):
             continue
-        budget = doc.get("budget")
-        budget_cost = doc.get("budget_cost")
-        if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
-            budget = None
-        if not isinstance(budget_cost, (int, float)) or isinstance(budget_cost, bool) or budget_cost <= 0:
-            budget_cost = None
+        budget, budget_cost, total_in_out, cost, has_cost = pricing.budget_totals(doc, prices)
         if budget is None and budget_cost is None:
             continue
-        usage = doc.get("usage") or {}
-        total_in_out = 0
-        cost = 0.0
-        has_cost = False
         since = 0
-        for rec in usage.values():
+        for rec in (doc.get("usage") or {}).values():
             if not isinstance(rec, dict):
                 continue
-            total_in_out += int(rec.get("in") or 0) + int(rec.get("out") or 0)
             at = rec.get("at")
             if isinstance(at, (int, float)) and at > since:
                 since = int(at)
-            if prices:
-                rec_cost = pricing.record_cost(rec, prices)
-                if rec_cost is not None:
-                    cost += rec_cost
-                    has_cost = True
         batch = doc.get("batch") or bid
         kind = doc.get("kind") or "team"
         for reason, limit, value in (
@@ -163,7 +149,7 @@ def _budget_records(now_ms):
             if limit is None or value is None:
                 continue
             if value >= limit:
-                alert_reason = f"budget-hard"
+                alert_reason = "budget-hard"
             elif value >= 0.8 * limit:
                 alert_reason = "budget-warn"
             else:

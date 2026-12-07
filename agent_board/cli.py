@@ -124,9 +124,9 @@ def main(argv=None):
                     try:
                         n = int(val)
                     except ValueError:
-                        state.die(f"--budget needs a non-negative integer, got {val!r}")
-                    if n < 0:
-                        state.die(f"--budget must be >= 0, got {n}")
+                        state.die(f"--budget needs a positive integer, got {val!r}")
+                    if n <= 0:
+                        state.die(f"--budget must be > 0, got {n}")
                     d["budget"] = n
                 else:
                     try:

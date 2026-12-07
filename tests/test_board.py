@@ -1534,6 +1534,120 @@ class AgentBoardTest(unittest.TestCase):
         with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
             self.assertFalse(server._is_board_pid(99999))
 
+    def _make_git_repo(self):
+        repo = self.ws / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            r = subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, f"git {args}: {r.stderr}")
+            return r.stdout.strip()
+
+        git("init", "-b", "main")
+        (repo / "f.txt").write_text("one\n", encoding="utf-8")
+        git("add", "f.txt")
+        git("commit", "-m", "one")
+        return repo
+
+    def _git_head(self, repo):
+        r = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_verify_base_ok_records_evidence(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("VERIFY: A ok", r.stdout)
+        self.assertIn("VERIFY: 1 ok, 0 moved, 0 unknown", r.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lane = doc["lanes"][0]
+        self.assertEqual(lane["state"], "d")
+        self.assertEqual(lane["verify"]["result"], "ok")
+        self.assertEqual(lane["verify"]["branch"], "main")
+        self.assertEqual(lane["verify"]["pinned"], sha)
+        self.assertEqual(lane["verify"]["base_tip"], sha)
+        self.assertTrue(any(h.get("kind") == "verify" for h in lane["history"]))
+
+    def test_verify_base_moved_is_advisory(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        (repo / "f.txt").write_text("two\n", encoding="utf-8")
+        r = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com",
+             "add", "f.txt"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com",
+             "commit", "-m", "two"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("WARN", res.stdout)
+        self.assertIn("moved", res.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lane = doc["lanes"][0]
+        self.assertEqual(lane["state"], "d")
+        self.assertEqual(lane["verify"]["result"], "moved")
+
+    def test_verify_base_lane_and_unknown(self):
+        repo = self._make_git_repo()
+        sha = self._git_head(repo)
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", f"main@{sha}",
+            "--lanes", "A=TH-1; C=TH-2", sid="ses_lead_1",
+        )
+        self.run_board(
+            "A=d", "--evidence", "A", sha, "--worktree", "A", str(repo), sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", "--lane", "A", sid="ses_lead_1")
+        self.assertIn("VERIFY: 1 ok, 0 moved, 0 unknown", r.stdout)
+        r = self.run_board("verify-base", "B", "--lane", "C", sid="ses_lead_1")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("VERIFY: C unknown", r.stdout)
+        self.assertIn("VERIFY: 0 ok, 0 moved, 1 unknown", r.stdout)
+        doc = json.loads((self.state / "B" / "status.json").read_text())
+        lanes = {l["id"]: l for l in doc["lanes"]}
+        self.assertEqual(lanes["C"]["state"], "q")
+        self.assertEqual(lanes["C"]["verify"]["result"], "unknown")
+        self.assertEqual(lanes["C"]["verify"]["reason"], "repo path unresolved")
+
+    def test_verify_base_missing_batch_dies(self):
+        r = self.run_board("verify-base", "NOPE", expect=2)
+        self.assertIn("no board at", r.stderr)
+        self.run_board("verify-base", expect=2)
+
+    def test_verify_base_no_ready_lanes(self):
+        self.run_board(
+            "init", "--batch", "B", "--repo", "R", "--base", "main@aaa111",
+            "--lanes", "A=TH-1", sid="ses_lead_1",
+        )
+        r = self.run_board("verify-base", "B", sid="ses_lead_1")
+        self.assertIn("no lanes ready to merge", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

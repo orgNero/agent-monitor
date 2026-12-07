@@ -20,6 +20,7 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
 - **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
+- **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
 ---
 
@@ -171,7 +172,7 @@ Works with any agent harness (OpenCode, Claude Code, Codex, Antigravity, or cust
   - Decisions & standing notes: `--decision "<text>" --lane A`, `--standing "<text>"`
 - **Lane sequencing is lead-managed:** `init --lanes` creates every lane at `q`, and every later transition (`A=b`, `A=w`, `A=r`) is an explicit CLI call by the orchestrator. The board never advances a lane because another lane reached `d`; a lane left at `q` stays at `q` until the lead promotes it. When lanes have a logical order, the lead starts the next one itself once the earlier lane is committed.
 - **Subagents (`register-sync`):** always pass `--batch <batch>` explicitly (`.team-status/board --batch <batch> show --md`, `.team-status/board --batch <batch> --brief A prompts/_archive/...`) — never call `board use` or rely on `.team-status/current`.
-- **Closing merge:** verify `git rev-parse --short HEAD` still equals `<pinned-sha>` before merging `team/<batch>/review` into `<base-branch>`, then run `.team-status/board --done`.
+- **Closing merge:** run `.team-status/board verify-base <batch>` first (advisory base-SHA check for every done lane), then verify `git rev-parse --short HEAD` still equals `<pinned-sha>` before merging `team/<batch>/review` into `<base-branch>`, then run `.team-status/board --done`.
 
 ### 3. Wire single-item workflows (e.g. `/ship`)
 
@@ -407,6 +408,8 @@ lanes and has no dependency model: nothing auto-advances when another lane reach
 | `d` | `done` | Implementation committed (or meta lane `INT`/`AUD`/`M-*`/`SYNC` complete) — never used for finished briefs |
 | `x` | `failed` | Blocked or failed |
 | `e` | `merged` | Merged into pair-merge or review branch |
+
+Lanes at `d` with evidence appear in the batch view's **Ready to merge** queue (oldest first), showing their `board verify-base` status (`ok` / `moved` / `unknown` / never verified).
 
 ---
 

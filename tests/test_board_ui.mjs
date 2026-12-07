@@ -54,6 +54,8 @@ import {
   wtCell,
 } from '../ui/board_logic.js';
 
+import { readyToMergeLanes, mergeQueueRows } from '../ui/board_logic.js';
+
 describe('constants alignment', () => {
   it('matches Python state thresholds and terminal states', () => {
     assert.equal(STALE_MS, 12 * 3600 * 1000);
@@ -573,5 +575,81 @@ describe('renderHealth', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     // Payload is path-free by contract; renderHealth never emits '/'-joined targets
     assert.ok(!html.includes('/home/'));
+  });
+});
+
+describe('merge-readiness queue', () => {
+  const now = 1_700_000_000_000;
+
+  it('readyToMergeLanes filters to done lanes with evidence, oldest first', () => {
+    const doc = {
+      lanes: [
+        { id: 'A', state: 'd', evidence: 'aaa1111', at: now - 3600_000 },
+        { id: 'B', state: 'r', evidence: '', at: now - 7200_000 },
+        { id: 'C', state: 'd', evidence: '', at: now - 1000 },
+        { id: 'D', state: 'd', evidence: 'bbb2222', at: now - 60_000 },
+        { id: 'E', state: 'e', evidence: 'ccc3333', at: now - 5000 },
+      ],
+    };
+    assert.deepEqual(readyToMergeLanes(doc).map(l => l.id), ['A', 'D']);
+    assert.deepEqual(readyToMergeLanes(null), []);
+    assert.deepEqual(readyToMergeLanes({}), []);
+    assert.deepEqual(readyToMergeLanes({ lanes: 'nope' }), []);
+  });
+
+  it('mergeQueueRows emits verify chips for ok/moved/unknown/never, sorted by age', () => {
+    const doc = {
+      lanes: [
+        { id: 'A', state: 'd', evidence: 'aaa', at: now - 100, verify: { result: 'ok', reason: '' } },
+        { id: 'B', state: 'd', evidence: 'bbb', at: now - 200, verify: { result: 'moved', reason: 'base moved after registration' } },
+        { id: 'C', state: 'd', evidence: 'ccc', at: now - 300, verify: { result: 'unknown', reason: 'no base registered' } },
+        { id: 'D', state: 'd', evidence: 'ddd', at: now - 400 },
+        { id: 'Z', state: 'r', evidence: 'zzz', at: now - 500 },
+      ],
+    };
+    const html = mergeQueueRows(doc, 'B1', now);
+    assert.ok(html.includes('s-verify-ok'));
+    assert.ok(html.includes('s-verify-moved'));
+    assert.ok(html.includes('verify unknown'));
+    assert.ok(html.includes('never verified'));
+    assert.ok(!html.includes('>Z<'));
+    assert.ok(html.indexOf('D') < html.indexOf('A'), 'oldest lane first');
+    assert.ok(html.includes('data-copy="board --batch B1 A=e"'));
+    assert.ok(html.includes('aaa'));
+  });
+
+  it('mergeQueueRows escapes XSS payloads', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const doc = {
+      lanes: [{
+        id: XSS, state: 'd', evidence: XSS, at: now, branch: XSS,
+        worktree: '/x/.worktrees/' + XSS,
+        verify: { result: 'ok', reason: XSS },
+      }],
+    };
+    const html = mergeQueueRows(doc, XSS, now);
+    assert.ok(!html.includes('<script>'), 'leaked <script>');
+    assert.ok(!html.includes('" onclick="'), 'leaked attribute injection');
+    assert.ok(html.includes('&lt;script&gt;'));
+  });
+
+  it('mergeQueueRows returns empty string for empty docs', () => {
+    assert.equal(mergeQueueRows(null, 'B', now), '');
+    assert.equal(mergeQueueRows({}, 'B', now), '');
+    assert.equal(mergeQueueRows({ lanes: [] }, 'B', now), '');
+  });
+
+  it('historyRow renders verify events', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { t: '12:00:00', at: now, kind: 'verify', result: 'ok' },
+        { t: '12:01:00', at: now + 60_000, kind: 'verify', result: 'moved' },
+      ],
+    };
+    const html = historyRow(lane, {});
+    assert.ok(html.includes('>verify</span>'));
+    assert.ok(html.includes('base ok'));
+    assert.ok(html.includes('base moved'));
   });
 });

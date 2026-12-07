@@ -69,7 +69,7 @@ def ensure_links():
             return None
         if not isinstance(value, str) or not value.strip():
             return None
-        return pathlib.Path(value).expanduser()
+        return pathlib.Path(os.path.expandvars(value)).expanduser()
 
     src = None
     profile_src = False

@@ -2,6 +2,8 @@
 
 import contextlib
 import io
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -185,6 +187,53 @@ class RegisterLocateTest(unittest.TestCase):
         )
         self.assertEqual(rc, 0, cap.err)
         self.assertIn("PARTITION OK", cap.out)
+
+    def test_profile_paths_expand_env_vars(self):
+        # EX-IDEA-030: issues.root / briefs.dir expand $ENV_VAR before ~ expansion.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            workspace = root / "workspace"
+            state = workspace / ".team-status"
+            state.mkdir(parents=True)
+            write_note(root / "vault" / "bugs" / "BUG-001 — a.md", "BUG-001")
+            briefs = root / "briefs"
+            briefs.mkdir()
+            (briefs / "BUG-001-a.md").write_text("brief\n", encoding="utf-8")
+            profile = state / "project.json"
+            profile.write_text(
+                json.dumps({
+                    "issues": {"root": "$RL_VAULT", "layout": "flat"},
+                    "briefs": {"dir": "$RL_BRIEFS"},
+                }),
+                encoding="utf-8",
+            )
+            os.environ["RL_VAULT"] = str(root / "vault")
+            os.environ["RL_BRIEFS"] = str(briefs)
+            try:
+                rc, cap = self.run_main(["--list-open", "--project-json", str(profile)])
+            finally:
+                del os.environ["RL_VAULT"]
+                del os.environ["RL_BRIEFS"]
+            self.assertEqual(rc, 0, cap.err)
+            self.assertIn("Open issues (1):", cap.out)
+            self.assertIn("BUG-001", cap.out)
+            self.assertIn("[brief: BUG-001-a.md]", cap.out)
+
+    def test_unresolved_env_var_stays_literal(self):
+        # An unset $VAR stays literal (standard shell semantics); the path then
+        # simply does not exist, so lookup fails closed with a clear message.
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            state = workspace / ".team-status"
+            state.mkdir(parents=True)
+            profile = state / "project.json"
+            profile.write_text(
+                json.dumps({"issues": {"root": "$RL_UNSET_Vault", "layout": "flat"}}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit) as cm:
+                main(["--next-id", "--project-json", str(profile)])
+            self.assertIn("$RL_UNSET_Vault", str(cm.exception.code))
 
 
 if __name__ == "__main__":

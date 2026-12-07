@@ -8,8 +8,9 @@ rules.
    preserved contracts, and read-only boundaries.
 2. **Project rules** — `<issues_root>/.agents/rules/*.md` when present (issue
    tracking, invariants, close-out conventions).
-3. **Project invariants note** — a note the project designates for architecture
-   invariants, if one exists.
+3. **Project invariants note** — the project profile's `invariants_doc` path
+   when set (resolved via `board project` / `wf preflight`), else a note the
+   project designates for architecture invariants, if one exists.
 4. **The issue note itself** — recorded constraints and prior decisions.
 
 ## Folding Invariants Into A Brief

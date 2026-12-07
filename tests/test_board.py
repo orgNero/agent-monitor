@@ -1135,13 +1135,14 @@ class AgentBoardTest(unittest.TestCase):
         data = json.loads(r.stdout)
         self.assertEqual(
             list(data),
-            ["schema_version", "project", "profile", "workspace_root", "board",
-             "issues", "briefs", "closeout", "worktrees", "repos"],
+            ["schema_version", "project", "profile", "workspace_root", "invariants_doc",
+             "board", "issues", "briefs", "closeout", "worktrees", "repos"],
         )
         self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["project"], "agent-board")
         self.assertEqual(data["profile"], str(self.state / "project.json"))
         self.assertEqual(data["workspace_root"], str(self.ws))
+        self.assertIsNone(data["invariants_doc"])
         self.assertEqual(data["board"], {"root": str(self.state)})
         self.assertEqual(data["worktrees"], {"root": str(self.wt)})
         self.assertEqual(data["issues"], {
@@ -1152,12 +1153,16 @@ class AgentBoardTest(unittest.TestCase):
             "open_states": ["open", "in-progress"],
             "index": None,
             "id_regex": None,
+            "id_prefixes": None,
+            "legacy_archives": None,
+            "repo_dirs": None,
+            "forbid_wikilinks": None,
         })
         self.assertEqual(data["briefs"], {
             "dir": str(self.briefs),
             "archive_dir": str(self.briefs / "_archive"),
         })
-        self.assertEqual(data["closeout"], {"adapter": "register-sync"})
+        self.assertEqual(data["closeout"], {"adapter": "register-sync", "doc": None})
         self.assertEqual(data["repos"], {"demo": "main@abc123"})
 
         r = self.run_board("project", expect=0)
@@ -1244,8 +1249,8 @@ class AgentBoardTest(unittest.TestCase):
         data = json.loads(self.run_board("project", "--json", expect=0).stdout)
         self.assertEqual(
             list(data),
-            ["schema_version", "project", "profile", "workspace_root", "board",
-             "issues", "briefs", "closeout", "worktrees", "repos"],
+            ["schema_version", "project", "profile", "workspace_root", "invariants_doc",
+             "board", "issues", "briefs", "closeout", "worktrees", "repos"],
         )
         self.assertEqual(data["workspace_root"], str((ext / "ws").resolve()))
         self.assertEqual(data["board"], {"root": str((ext / "board").resolve())})
@@ -1258,6 +1263,10 @@ class AgentBoardTest(unittest.TestCase):
             "open_states": ["open", "needs-triage"],
             "index": str(pathlib.Path("~/vault/search.db").expanduser()),
             "id_regex": r"BUG-\d+",
+            "id_prefixes": None,
+            "legacy_archives": None,
+            "repo_dirs": None,
+            "forbid_wikilinks": None,
         })
         r = self.run_board("project", expect=0)
         self.assertIn("workspace", r.stdout)
@@ -1275,6 +1284,148 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(data["issues"]["open_states"], ["open", "in-progress"])
         self.assertIsNone(data["issues"]["index"])
         self.assertIsNone(data["issues"]["id_regex"])
+        self.assertIsNone(data["issues"]["id_prefixes"])
+        self.assertIsNone(data["issues"]["legacy_archives"])
+        self.assertIsNone(data["issues"]["repo_dirs"])
+        self.assertIsNone(data["issues"]["forbid_wikilinks"])
+        self.assertIsNone(data["closeout"]["doc"])
+
+    def test_project_profile_v1_keys_stay_backward_compatible(self):
+        # The live profile shape (gate keys, legacy string repo) validates unchanged.
+        self._write_project_profile(
+            repos={
+                "demo": "main@abc123",
+                "other": {
+                    "path": "other",
+                    "base": "main@def456",
+                    "lint_gate": "true",
+                    "test_gate": "true",
+                    "test_gate_targeted": "true",
+                    "count_regex": None,
+                    "min_tests": 1,
+                    "allow_unknown_count": False,
+                    "link_env": [".venv", ".env"],
+                },
+            },
+        )
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(data["repos"]["demo"], "main@abc123")
+        self.assertEqual(data["repos"]["other"]["min_tests"], 1)
+
+    def test_project_profile_new_optional_keys_happy_path(self):
+        self._write_project_profile(
+            invariants_doc="docs/invariants.md",
+            issues={
+                "adapter": "obsidian-frontmatter",
+                "root": str(self.ws / "vault"),
+                "layout": "flat",
+                "id_prefixes": ["BUG:100", "EX-IDEA", {"prefix": "MM-IDEA", "floor": 7}],
+                "legacy_archives": ["legacy/bugs.md"],
+                "repo_dirs": ["demo"],
+                "forbid_wikilinks": True,
+            },
+            closeout={"adapter": "register-sync", "doc": "docs/closeout.md"},
+            repos={"demo": {"path": "demo", "readonly": True, "min_tests": 0}},
+        )
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(
+            data["invariants_doc"], str((self.ws / "docs" / "invariants.md").resolve())
+        )
+        self.assertEqual(
+            data["closeout"],
+            {"adapter": "register-sync", "doc": str((self.ws / "docs" / "closeout.md").resolve())},
+        )
+        self.assertEqual(data["issues"]["id_prefixes"], [
+            {"prefix": "BUG", "floor": 100},
+            {"prefix": "EX-IDEA", "floor": 0},
+            {"prefix": "MM-IDEA", "floor": 7},
+        ])
+        self.assertEqual(data["issues"]["legacy_archives"], ["legacy/bugs.md"])
+        self.assertEqual(data["issues"]["repo_dirs"], ["demo"])
+        self.assertTrue(data["issues"]["forbid_wikilinks"])
+        self.assertTrue(data["repos"]["demo"]["readonly"])
+
+    def test_project_profile_expands_env_vars_in_paths(self):
+        # EX-IDEA-030: profile path fields expand $ENV_VAR before ~ expansion.
+        self._write_project_profile(
+            issues={
+                "adapter": "obsidian-frontmatter",
+                "root": "$EX30_VAULT/issues",
+                "layout": "flat",
+                "index": "$EX30_VAULT/search.db",
+            },
+            briefs={"dir": "$EX30_BRIEFS", "archive_dir": "$EX30_ARCHIVE"},
+            worktrees={"root": "$EX30_WT"},
+        )
+        data = json.loads(self.run_board(
+            "project", "--json",
+            extra_env={
+                "EX30_VAULT": str(self.ws / "vault"),
+                "EX30_BRIEFS": str(self.briefs),
+                "EX30_ARCHIVE": str(self.briefs / "_archive"),
+                "EX30_WT": str(self.wt),
+            },
+            expect=0,
+        ).stdout)
+        self.assertEqual(
+            data["issues"]["root"], str((self.ws / "vault" / "issues").resolve())
+        )
+        self.assertEqual(
+            data["issues"]["index"], str((self.ws / "vault" / "search.db").resolve())
+        )
+        self.assertEqual(data["briefs"], {
+            "dir": str(self.briefs.resolve()),
+            "archive_dir": str((self.briefs / "_archive").resolve()),
+        })
+        self.assertEqual(data["worktrees"], {"root": str(self.wt.resolve())})
+
+        # An unset $VAR stays literal (standard shell semantics, no fail-closed).
+        self._write_project_profile(
+            issues={
+                "adapter": "obsidian-frontmatter",
+                "root": "$EX30_UNSET/issues",
+                "layout": "flat",
+            },
+        )
+        data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        self.assertEqual(
+            data["issues"]["root"], str((self.ws / "$EX30_UNSET" / "issues").resolve())
+        )
+
+    def test_project_profile_new_keys_fail_closed(self):
+        base_issues = {
+            "adapter": "obsidian-frontmatter",
+            "root": str(self.ws / "vault"),
+            "layout": "flat",
+        }
+        cases = [
+            ({"invariants_doc": 5}, "invariants_doc"),
+            ({"invariants_doc": "   "}, "invariants_doc"),
+            ({"issues": {**base_issues, "id_prefixes": "BUG"}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": ["bad prefix"]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": ["BUG:x"]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": [{"prefix": "BUG", "floor": -1}]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": [5]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "legacy_archives": "legacy.md"}}, "issues.legacy_archives"),
+            ({"issues": {**base_issues, "legacy_archives": [""]}}, "issues.legacy_archives"),
+            ({"issues": {**base_issues, "repo_dirs": [5]}}, "issues.repo_dirs"),
+            ({"issues": {**base_issues, "forbid_wikilinks": "yes"}}, "issues.forbid_wikilinks"),
+            ({"closeout": {"adapter": "register-sync", "doc": 3}}, "closeout.doc"),
+            ({"closeout": {"adapter": "register-sync", "doc": ""}}, "closeout.doc"),
+            ({"repos": {"demo": {"readonly": "yes"}}}, "repos.demo.readonly"),
+            ({"repos": {"demo": {"min_tests": -1}}}, "repos.demo.min_tests"),
+            ({"repos": {"demo": {"min_tests": True}}}, "repos.demo.min_tests"),
+            ({"repos": {"demo": {"lint_gate": ""}}}, "repos.demo.lint_gate"),
+            ({"repos": {"demo": {"count_regex": 5}}}, "repos.demo.count_regex"),
+            ({"repos": {"demo": {"allow_unknown_count": 1}}}, "repos.demo.allow_unknown_count"),
+            ({"repos": {"demo": {"link_env": ".venv"}}}, "repos.demo.link_env"),
+            ({"repos": {"demo": 5}}, "repos.demo"),
+        ]
+        for overrides, key in cases:
+            with self.subTest(key=key, overrides=overrides):
+                self._write_project_profile(**overrides)
+                r = self.run_board("project", "--json", expect=2)
+                self.assertIn(key, r.stderr)
 
     def test_ensure_links_uses_profile_worktrees_root(self):
         ext_td = tempfile.TemporaryDirectory()

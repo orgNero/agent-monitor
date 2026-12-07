@@ -33,6 +33,15 @@ DEFAULT_LINK_ENV = (".venv", ".env")
 DEFAULT_TAIL = 80
 DEFAULT_OPEN_STATES = ("open", "in-progress")
 PROJECT_LAYOUTS = frozenset({"flat", "nested"})
+ID_PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$")
+REPO_STRING_KEYS = (
+    "path",
+    "base",
+    "lint_gate",
+    "test_gate",
+    "test_gate_targeted",
+    "count_regex",
+)
 PROJECT_REQUIRED_KEYS = (
     "schema_version",
     "project",
@@ -67,7 +76,9 @@ def die(message: str, code: int = 2) -> None:
 
 
 def _abs(value: str | os.PathLike[str], base: Path) -> Path:
-    path = Path(value).expanduser()
+    # Shell semantics: expandvars first (an unresolved $VAR stays literal),
+    # then expanduser, then absolutize against base.
+    path = Path(os.path.expandvars(value)).expanduser()
     if not path.is_absolute():
         path = base / path
     return path.resolve()
@@ -102,6 +113,110 @@ def _profile_get(raw: object, dotted: str) -> object:
             return None
         node = node[key]
     return node
+
+
+def _validate_id_prefixes(raw: object, path: Path) -> list[dict] | None:
+    """Normalize ``issues.id_prefixes`` (mirrors register_locate.py's grammar)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        die(f"invalid project profile at {path}: issues.id_prefixes must be a list")
+    out: list[dict] = []
+    for entry in raw:
+        if isinstance(entry, str):
+            for item in entry.split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                prefix, sep, floor_raw = item.partition(":")
+                prefix = prefix.strip().upper()
+                if not ID_PREFIX_RE.fullmatch(prefix):
+                    die(
+                        f"invalid project profile at {path}: "
+                        f"issues.id_prefixes prefix {prefix!r} is invalid"
+                    )
+                floor = 0
+                if sep:
+                    floor_raw = floor_raw.strip()
+                    if not floor_raw.isdigit():
+                        die(
+                            f"invalid project profile at {path}: "
+                            f"issues.id_prefixes floor {floor_raw!r} must be a non-negative integer"
+                        )
+                    floor = int(floor_raw)
+                out.append({"prefix": prefix, "floor": floor})
+        elif isinstance(entry, dict) and isinstance(entry.get("prefix"), str):
+            floor = entry.get("floor", 0)
+            if isinstance(floor, bool) or not isinstance(floor, int) or floor < 0:
+                die(
+                    f"invalid project profile at {path}: issues.id_prefixes floor must be a non-negative integer"
+                )
+            prefix = entry["prefix"].strip().upper()
+            if not ID_PREFIX_RE.fullmatch(prefix):
+                die(
+                    f"invalid project profile at {path}: "
+                    f"issues.id_prefixes prefix {entry['prefix']!r} is invalid"
+                )
+            out.append({"prefix": prefix, "floor": floor})
+        else:
+            die(
+                f"invalid project profile at {path}: issues.id_prefixes entries must be strings or objects"
+            )
+    return out
+
+
+def _validate_str_list(raw: object, path: Path, key: str) -> list[str] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(s, str) and s.strip() for s in raw):
+        die(f"invalid project profile at {path}: {key} must be a list of non-empty strings")
+    return [s.strip() for s in raw]
+
+
+def _validate_bool(raw: object, path: Path, key: str) -> bool | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, bool):
+        die(f"invalid project profile at {path}: {key} must be a boolean")
+    return raw
+
+
+def _validate_repos(repos: dict, path: Path) -> None:
+    """Type-check repo entries; the legacy string form ``"main@sha"`` stays valid."""
+    for name, entry in repos.items():
+        if isinstance(entry, str):
+            continue
+        if not isinstance(entry, dict):
+            die(
+                f"invalid project profile at {path}: repos.{name} must be an object or a legacy string"
+            )
+        for key in REPO_STRING_KEYS:
+            value = entry.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                die(
+                    f"invalid project profile at {path}: "
+                    f"repos.{name}.{key} must be a non-empty string or null"
+                )
+        min_tests = entry.get("min_tests")
+        if min_tests is not None and (
+            isinstance(min_tests, bool) or not isinstance(min_tests, int) or min_tests < 0
+        ):
+            die(
+                f"invalid project profile at {path}: repos.{name}.min_tests must be a non-negative integer"
+            )
+        _validate_bool(entry.get("allow_unknown_count"), path, f"repos.{name}.allow_unknown_count")
+        _validate_bool(entry.get("readonly"), path, f"repos.{name}.readonly")
+        link_env = entry.get("link_env")
+        if link_env is not None and (
+            not isinstance(link_env, list)
+            or not all(isinstance(s, str) and s.strip() for s in link_env)
+        ):
+            die(
+                f"invalid project profile at {path}: "
+                f"repos.{name}.link_env must be a list of non-empty strings"
+            )
 
 
 def load_profile(workspace: Path, default_board_root: Path) -> dict:
@@ -139,6 +254,28 @@ def load_profile(workspace: Path, default_board_root: Path) -> dict:
     repos = raw.get("repos", {})
     if not isinstance(repos, dict):
         die(f"invalid project profile at {path}: repos must be an object")
+    _validate_repos(repos, path)
+
+    id_prefixes = _validate_id_prefixes(_profile_get(raw, "issues.id_prefixes"), path)
+    legacy_archives = _validate_str_list(_profile_get(raw, "issues.legacy_archives"), path, "issues.legacy_archives")
+    repo_dirs = _validate_str_list(_profile_get(raw, "issues.repo_dirs"), path, "issues.repo_dirs")
+    forbid_wikilinks = _validate_bool(_profile_get(raw, "issues.forbid_wikilinks"), path, "issues.forbid_wikilinks")
+
+    invariants_raw = raw.get("invariants_doc")
+    if invariants_raw is None:
+        invariants_doc = None
+    elif not isinstance(invariants_raw, str) or not invariants_raw.strip():
+        die(f"invalid project profile at {path}: invariants_doc must be a non-empty string")
+    else:
+        invariants_doc = str(_abs(invariants_raw, workspace))
+
+    closeout_doc_raw = _profile_get(raw, "closeout.doc")
+    if closeout_doc_raw is None:
+        closeout_doc = None
+    elif not isinstance(closeout_doc_raw, str) or not closeout_doc_raw.strip():
+        die(f"invalid project profile at {path}: closeout.doc must be a non-empty string")
+    else:
+        closeout_doc = str(_abs(closeout_doc_raw, workspace))
 
     state_field = _profile_get(raw, "issues.state_field") or "state"
     open_states_raw = _profile_get(raw, "issues.open_states")
@@ -182,6 +319,7 @@ def load_profile(workspace: Path, default_board_root: Path) -> dict:
         "project": project,
         "profile": str(path),
         "workspace": workspace,
+        "invariants_doc": invariants_doc,
         "board_root": board_root,
         "board": board_root / "board",
         "issues": {
@@ -190,9 +328,13 @@ def load_profile(workspace: Path, default_board_root: Path) -> dict:
             "layout": layout,
             "state_field": state_field,
             "open_states": open_states,
+            "id_prefixes": id_prefixes,
+            "legacy_archives": legacy_archives,
+            "repo_dirs": repo_dirs,
+            "forbid_wikilinks": forbid_wikilinks,
         },
         "briefs": {"dir": str(briefs_dir), "archive_dir": str(archive_dir)},
-        "closeout": {"adapter": _profile_get(raw, "closeout.adapter")},
+        "closeout": {"adapter": _profile_get(raw, "closeout.adapter"), "doc": closeout_doc},
         "worktrees_root": worktrees_root,
         "repos": dict(repos),
     }
@@ -393,6 +535,12 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     print(f"BRIEFS: {profile['briefs']['dir']}")
     print(f"ARCHIVE: {profile['briefs']['archive_dir']}")
     print(f"CLOSEOUT: {profile['closeout']['adapter']}")
+    readonly = sorted(
+        name for name, entry in profile["repos"].items()
+        if isinstance(entry, dict) and entry.get("readonly") is True
+    )
+    print(f"READONLY-REPOS: {', '.join(readonly) if readonly else '(none)'}")
+    print(f"INVARIANTS: {profile['invariants_doc'] or '(unset)'}")
 
     failed = False
     names = sorted(profile["repos"])
@@ -640,6 +788,30 @@ def _unlink_link_env(profile: dict, name: str, path: Path) -> None:
                 pass
 
 
+def _link_env_into_worktree(repo_path: Path, wt_path: Path, rels: list[str]) -> list[str]:
+    """Symlink each ``link_env`` rel into the worktree; warn-and-skip on failure.
+
+    Returns the rels that could not be linked (e.g. Windows without Developer
+    Mode cannot create symlinks); the worktree bootstrap degrades instead of
+    dying so the rest of ``worktree add`` still succeeds.
+    """
+    skipped: list[str] = []
+    for rel in rels:
+        src = repo_path / rel
+        dest = wt_path / rel
+        if not src.exists() or os.path.lexists(dest):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dest.symlink_to(src, target_is_directory=src.is_dir())
+        except OSError as exc:
+            print(f"LINK_ENV_SKIP: {rel} ({exc})")
+            skipped.append(rel)
+            continue
+        print(f"LINK_ENV: {rel} -> {src}")
+    return skipped
+
+
 def cmd_worktree_add(args: argparse.Namespace) -> int:
     _check_component("batch", args.batch)
     _check_component("repo", args.repo)
@@ -673,17 +845,7 @@ def cmd_worktree_add(args: argparse.Namespace) -> int:
         die(f"git worktree add failed for {branch}", 1)
 
     if not args.no_link_env:
-        for rel in _link_env_names(profile, args.repo):
-            src = repo_path / rel
-            dest = path / rel
-            if not src.exists() or os.path.lexists(dest):
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                dest.symlink_to(src, target_is_directory=src.is_dir())
-            except OSError as exc:
-                die(f"cannot link {rel} into {path}: {exc}", 1)
-            print(f"LINK_ENV: {rel} -> {src}")
+        _link_env_into_worktree(repo_path, path, _link_env_names(profile, args.repo))
 
     print(f"WORKTREE: {path}")
     print(f"BRANCH: {branch}")

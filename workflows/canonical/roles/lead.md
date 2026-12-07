@@ -23,8 +23,10 @@ board helper executable; `$BOARD_ROOT` is its parent directory),
 `<WORKTREES_ROOT>` from `WORKTREES` (`(unset)` means the profile has no
 `worktrees.root`: stop before Phase 2 and ask the operator to set it),
 `<ISSUES_ROOT>`/`<ISSUES_LAYOUT>` from `ISSUES`, `<BRIEFS_DIR>` from `BRIEFS`,
-`<BRIEFS_ARCHIVE>` from `ARCHIVE`, `$CLOSEOUT_ADAPTER` from `CLOSEOUT`, and
-`$STATE_FIELD`/`$OPEN_STATES` from `STATE-FIELD`/`OPEN-STATES`. If `wf preflight`
+`<BRIEFS_ARCHIVE>` from `ARCHIVE`, `$CLOSEOUT_ADAPTER` from `CLOSEOUT`,
+`$READONLY_REPOS` from `READONLY-REPOS` (`(none)` means no readonly repos),
+`$INVARIANTS_DOC` from `INVARIANTS` (`(unset)` means the profile declares none),
+and `$STATE_FIELD`/`$OPEN_STATES` from `STATE-FIELD`/`OPEN-STATES`. If `wf preflight`
 exits `2`, no valid profile was found: **stop and report** — never assume a
 project from path shapes or item-ID prefixes. Every `<...>` placeholder below
 refers to a resolved profile value, not a literal path from another project.
@@ -157,6 +159,11 @@ it from your proposal (and note which active batch owns it) — never brief or
 implement an item claimed by another live team. If another active batch targets
 the same repo, call that out in Phase 0 and keep target files disjoint.
 
+Repos in `$READONLY_REPOS` (profile `repos.<repo>.readonly: true`) **never get
+an implementation lane**: inspect them read-only, and record findings in their
+issue note at close-out instead. If an item's only target is a readonly repo,
+exclude it from the proposal and say why.
+
 This scans live one-note-per-issue YAML frontmatter under
 `<ISSUES_ROOT>/<repo>/{bugs,ideas}/*.md` for `layout: nested`, or
 `<ISSUES_ROOT>/{bugs,ideas}/*.md` for `layout: flat`; states listed in
@@ -235,9 +242,10 @@ single-repo edit; `AUD` still audits it. Wait for the selection before starting.
    Launch one `brief-writer` per selected Wave 1 item (flat lanes, pair-merge
    leaves, and the first lane of any chain), up to the 4-brief-writer cap (leave
    additional eligible lanes `q` until a slot opens), with the item reference,
-   the expected brief path, the pinned repo/base coordinates, and any target
+   the expected brief path, the pinned repo/base coordinates, any target
    files already mapped in Phase 0 as `TARGET-FILES` hints (so the child does
-   not re-discover them).
+   not re-discover them), and `$INVARIANTS_DOC` when set (the brief-writer
+   folds it into `Do Not Change`).
    - **Chained dependents (`chain after <X>`):** wait until predecessor `<X>`
      commits (`d`) in Phase 2, then immediately launch the dependent lane's
      `brief-writer` pinned to `<X>`'s landed commit sha (and reading `<X>`'s
@@ -403,8 +411,9 @@ Group successful items by repo. For each repo with at least one item:
    lanes so each reviewer stays comfortably within its 30-step budget). Keep its prompt
    lean: pass `<review-path>`, `<pinned-sha>..HEAD`, the lane → brief path list
    (or, for direct lanes, the persisted inline spec instead of a brief path),
-   and `decisions` from `status.json`. Never paste brief bodies into the
-   reviewer prompt. Keep briefs in `<BRIEFS_DIR>` until review completes.
+   `decisions` from `status.json`, and `$INVARIANTS_DOC` when set. Never paste
+   brief bodies into the reviewer prompt. Keep briefs in `<BRIEFS_DIR>` until
+   review completes.
    - On `VERDICT: PASS`: mark `AUD` lane `d` (record any `WARN`s in `--note AUD`)
      and continue to Phase 4.
    - On `VERDICT: NEEDS-FIX`: mark `AUD` lane `x` (record blocker summary in

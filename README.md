@@ -114,6 +114,7 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
   "schema_version": 1,
   "project": "<name>",
   "workspace_root": "<workspace>",
+  "invariants_doc": null,
   "issues": {
     "adapter": "obsidian-frontmatter",
     "root": "<vault>/<project>",
@@ -121,10 +122,14 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
     "state_field": "state",
     "open_states": ["open", "in-progress"],
     "index": null,
-    "id_regex": null
+    "id_regex": null,
+    "id_prefixes": null,
+    "legacy_archives": null,
+    "repo_dirs": null,
+    "forbid_wikilinks": null
   },
   "briefs": {"dir": "<vault>/<project>/prompts", "archive_dir": "<vault>/<project>/prompts/_archive"},
-  "closeout": {"adapter": "register-sync"},
+  "closeout": {"adapter": "register-sync", "doc": null},
   "worktrees": {"root": "../.worktrees"},
   "board": {"root": ".team-status"},
   "repos": {
@@ -137,15 +142,19 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
       "count_regex": null,
       "min_tests": 1,
       "allow_unknown_count": false,
-      "link_env": [".venv", ".env"]
+      "link_env": [".venv", ".env"],
+      "readonly": false
     }
   }
 }
 ```
 
-- `board project` prints the resolved profile as aligned human lines; `board project --json` prints it as JSON. The JSON exposes `workspace_root`, `board.root`, `worktrees.root`, and `issues.state_field`/`open_states`/`index`/`id_regex`. Path keys expand `~` and resolve relative paths against the resolved `workspace_root`. A missing or invalid profile exits `2` and lists every missing required key. `archive_dir` defaults to `<briefs.dir>/_archive` and `repos` defaults to `{}`.
+- `board project` prints the resolved profile as aligned human lines; `board project --json` prints it as JSON. The JSON exposes `workspace_root`, `invariants_doc`, `board.root`, `worktrees.root`, `issues.state_field`/`open_states`/`index`/`id_regex`/`id_prefixes`/`legacy_archives`/`repo_dirs`/`forbid_wikilinks`, and `closeout.doc`. Path keys expand `~` and resolve relative paths against the resolved `workspace_root`. A missing or invalid profile exits `2` and lists every missing required key. `archive_dir` defaults to `<briefs.dir>/_archive` and `repos` defaults to `{}`.
 - `workspace_root` defaults to `<workspace>`, `board.root` to `<workspace>/.team-status`, and `worktrees.root` to `<workspace>/.worktrees`. `issues.state_field` defaults to `state`, `open_states` accepts a comma string or list of strings and defaults to `["open", "in-progress"]`, and `issues.index`/`issues.id_regex` default to `null` (`index` expands `~` but is not resolved; `id_regex` is not compiled by `board`).
-- `repos` values are normally objects: `path` (relative to the workspace), `base` (`<branch>@<sha>`), and the optional gate keys `lint_gate`, `test_gate`, `test_gate_targeted`, `count_regex`, `min_tests`, `allow_unknown_count`, and `link_env` (default `[".venv", ".env"]`). The legacy string form `"<repo>": "main@<sha>"` is still valid for `wf preflight` base tracking; `wf gate` needs the object form.
+- `repos` values are normally objects: `path` (relative to the workspace), `base` (`<branch>@<sha>`), and the optional gate keys `lint_gate`, `test_gate`, `test_gate_targeted`, `count_regex`, `min_tests`, `allow_unknown_count`, and `link_env` (default `[".venv", ".env"]`), plus optional `readonly` (bool, default `false`). Both `board` and `wf` type-validate these keys (`path`/`base`/gate commands/`count_regex`: non-empty string or null; `min_tests`: non-negative integer; `allow_unknown_count`/`readonly`: boolean; `link_env`: list of non-empty strings) and exit `2` naming the offending key. The legacy string form `"<repo>": "main@<sha>"` is still valid for `wf preflight` base tracking; `wf gate` needs the object form. A `readonly: true` repo gets no implementation lane in a `/team` run: it is inspected read-only and findings are recorded in its issue note; `wf preflight` lists them on its `READONLY-REPOS:` line.
+- `invariants_doc` (optional, default `null`) is a path to the project's architecture-invariants document; `~` expands and relative paths resolve against `workspace_root`. `wf preflight` prints it on its `INVARIANTS:` line (`(unset)` when absent) and the brief-writer folds it into each brief's `Do Not Change` section.
+- Optional `issues` keys: `id_prefixes` (list of `"PREFIX[:floor]"` strings — comma-separated entries allowed — or `{"prefix": ..., "floor": ...}` objects; floors are non-negative integers and default to `0`; the grammar matches `register_locate.py`), `legacy_archives` (list of path strings for frozen legacy registers), `repo_dirs` (list of repo-name strings), and `forbid_wikilinks` (bool). All default to `null` and are exposed by `board project --json`.
+- `closeout.adapter` is a free-form non-empty string; known values are `register-sync` (alias of `obsidian-frontmatter`), `obsidian-frontmatter`, `in-repo` (the issue record lives in the target repo per its `AGENTS.md`), and `none` (no issue-record edits anywhere). The optional `closeout.doc` (default `null`, same path resolution as `invariants_doc`) points at adapter instructions the close-out agent follows for the selected adapter.
 - For `wf`, `worktrees.root` is the source of worktree paths (`~` expanded, relative resolved against the workspace). **When `workspace_root` differs from the discovered workspace** (the directory containing `.team-status/`), set `worktrees.root` to an absolute path: `board` resolves a relative value against `workspace_root`, while `wf` resolves it against the discovered workspace, so the two would point at different roots. `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`.
 - `issues.layout` has exactly two values: `nested` = `<root>/<repo>/{bugs,ideas}` and `flat` = `<root>/{bugs,ideas}`. Any other value (including the retired `bugs-ideas`) is rejected, and the error names `flat, nested`.
 - Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten. Worktrees link precedence: `AGENT_BOARD_WORKTREES`/`BOARD_WORKTREES` > `project.json` `worktrees.root` > `<workspace>/.worktrees`.

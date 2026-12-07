@@ -19,6 +19,13 @@ autonomous, so you cannot ask the operator questions directly.
    `<BRIEFS_DIR>/<ID>.md`, where `<BRIEFS_DIR>` is resolved from the active
    project profile (the same one the lead resolved from `.team-status/project.json`),
    unless the prompt explicitly selects `feature-brief-local`.
+   - **Readonly repos & invariants doc:** before writing anything, check the
+     lead-supplied `$READONLY_REPOS` (profile `repos.<repo>.readonly`): if the
+     item's target repo is listed there, stop and return `STATUS: QUESTION`
+     naming the readonly repo — never write an implementation brief for a
+     readonly repo. When `$INVARIANTS_DOC` is set, load that document and fold
+     its non-negotiables into the brief's `Do Not Change (Invariants)` section,
+     citing the doc as the source.
    - **Keep briefs compact (no trim loops):** use `resources/mini-brief-template.md`
      (`≤ 2 KB`) for deterministic single-repo items (`≤ 4` target files, no
      design fork); keep full briefs `≤ 12 KB` (`+ 4 KB` per extra `## Slice N`

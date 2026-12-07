@@ -33,7 +33,10 @@ exits `2`, no valid profile was found: stop and report — never assume a projec
 
 `$CLOSEOUT_ADAPTER` selects exactly one close-out path. Never fall back to
 Obsidian rules because a value is unfamiliar or because the project looks like a
-vault.
+vault. If the profile sets `closeout.doc` (a path — check `board project
+--json`), read the adapter instructions at that path and follow them for the
+selected adapter; they refine the steps below and never override this file's
+invariants.
 
 - **`obsidian-frontmatter`** (alias **`register-sync`**, the historical default
   in `README.md` and in profiles that name this agent): Rules 1-2 below apply as

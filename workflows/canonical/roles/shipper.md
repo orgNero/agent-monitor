@@ -23,6 +23,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 
 1. **Pre-flight before briefing:** run
    `{{WF_CMD}} preflight --items <ID> --repo <repo>`.
+   - Bind `$CLOSEOUT_ADAPTER` from its `CLOSEOUT:` line — it selects the close-out path below.
    - Read its `CLAIMS:` block (with `CLAIMS-EXIT:`) for active item/repo claims; if another active run already claims `<ID>`, stop and ask the operator before touching briefs or code.
    - If another active run targets `<repo>`, note the overlap and keep target files disjoint; verify `git -C <repo> rev-parse --short HEAD` still matches `<base-sha>` before launching `implementer` and before finalizing.
 2. **Register & open:** after resolving `<ID>`, `<repo>`, and `<base-sha>`, run:
@@ -73,7 +74,10 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
      `{{WF_CMD}} gate <repo>` (add `--targeted` when the
      prompt says `TEST SCOPE: targeted`), plus `TEST SCOPE:` itself;
    - instruction to run tests, commit locally only, and perform the brief's
-     issue-note close-out at `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
+     close-out per `$CLOSEOUT_ADAPTER`: `none` → skip issue-note close-out
+     entirely; `in-repo` → update the target repo's local register per its
+     `AGENTS.md` instead of a vault note; otherwise update the issue note at
+     `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
      (`<ISSUES_LAYOUT>: nested`) or `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md` (`flat`)
      with `state: resolved`, `fix_commit:`,
      `updated:`, zero `[[...]]` wikilinks;

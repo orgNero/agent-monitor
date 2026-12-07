@@ -117,6 +117,24 @@ class WfTestCase(unittest.TestCase):
             )
         return proc
 
+    def run_board(self, *args, expect=None):
+        env = dict(self.env)
+        env["AGENT_BOARD_DIR"] = str(self.state)
+        proc = subprocess.run(
+            [sys.executable, str(BOARD), *args],
+            capture_output=True,
+            text=True,
+            cwd=str(self.ws),
+            env=env,
+        )
+        if expect is not None:
+            self.assertEqual(
+                proc.returncode,
+                expect,
+                f"args={args} rc={proc.returncode} want={expect}\nOUT:\n{proc.stdout}\nERR:\n{proc.stderr}",
+            )
+        return proc
+
     def add_worktree(self, item, batch="b", lane=None):
         args = ["worktree", "add", batch, "repo", item, self.base_sha]
         if lane:
@@ -204,6 +222,91 @@ class WfTestCase(unittest.TestCase):
         self.write_profile(repos={"repo": {"path": str(plain), "base": "main@abc1234"}})
         proc = self.run_wf("preflight", expect=1)
         self.assertIn("BRANCH: (not a git work tree)", proc.stdout)
+
+    def test_preflight_readonly_and_invariants_lines(self):
+        proc = self.run_wf("preflight", expect=0)
+        self.assertIn("READONLY-REPOS: (none)", proc.stdout)
+        self.assertIn("INVARIANTS: (unset)", proc.stdout)
+
+        data = json.loads((self.state / "project.json").read_text(encoding="utf-8"))
+        data["invariants_doc"] = "docs/invariants.md"
+        data["repos"]["repo"]["readonly"] = True
+        data["repos"]["other"] = {"path": str(self.repo), "readonly": True}
+        (self.state / "project.json").write_text(json.dumps(data), encoding="utf-8")
+        proc = self.run_wf("preflight", expect=0)
+        self.assertIn("READONLY-REPOS: other, repo", proc.stdout)
+        self.assertIn(
+            f"INVARIANTS: {(self.ws / 'docs' / 'invariants.md').resolve()}",
+            proc.stdout,
+        )
+
+    def test_loader_parity_invalid_profiles_name_same_key(self):
+        # One invalid fixture per new key: board project and wf preflight must
+        # both exit 2 and name the same key (the loaders cannot share code).
+        base_issues = {
+            "adapter": "obsidian-frontmatter",
+            "root": str(self.vault),
+            "layout": "flat",
+        }
+        cases = [
+            ({"invariants_doc": 5}, "invariants_doc"),
+            ({"invariants_doc": "   "}, "invariants_doc"),
+            ({"issues": {**base_issues, "id_prefixes": "BUG"}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": ["bad prefix"]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": ["BUG:x"]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": [{"prefix": "BUG", "floor": -1}]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "id_prefixes": [5]}}, "issues.id_prefixes"),
+            ({"issues": {**base_issues, "legacy_archives": "legacy.md"}}, "issues.legacy_archives"),
+            ({"issues": {**base_issues, "repo_dirs": [5]}}, "issues.repo_dirs"),
+            ({"issues": {**base_issues, "forbid_wikilinks": "yes"}}, "issues.forbid_wikilinks"),
+            ({"closeout": {"adapter": "register-sync", "doc": 3}}, "closeout.doc"),
+            ({"repos": {"repo": {"readonly": "yes"}}}, "repos.repo.readonly"),
+            ({"repos": {"repo": {"min_tests": -1}}}, "repos.repo.min_tests"),
+            ({"repos": {"repo": {"lint_gate": ""}}}, "repos.repo.lint_gate"),
+            ({"repos": {"repo": {"allow_unknown_count": 1}}}, "repos.repo.allow_unknown_count"),
+            ({"repos": {"repo": {"link_env": ".venv"}}}, "repos.repo.link_env"),
+            ({"repos": {"repo": 5}}, "repos.repo"),
+        ]
+        for overrides, key in cases:
+            with self.subTest(key=key, overrides=overrides):
+                data = self.write_profile()
+                data.update(overrides)
+                (self.state / "project.json").write_text(json.dumps(data), encoding="utf-8")
+                wf_proc = self.run_wf("preflight", expect=2)
+                board_proc = self.run_board("project", "--json", expect=2)
+                self.assertIn(key, wf_proc.stderr)
+                self.assertIn(key, board_proc.stderr)
+
+    def test_loader_parity_valid_profile_with_new_keys(self):
+        data = json.loads((self.state / "project.json").read_text(encoding="utf-8"))
+        data["invariants_doc"] = "docs/invariants.md"
+        data["issues"].update({
+            "id_prefixes": ["BUG:100", {"prefix": "EX-IDEA", "floor": 7}],
+            "legacy_archives": ["legacy/bugs.md"],
+            "repo_dirs": ["repo"],
+            "forbid_wikilinks": True,
+        })
+        data["closeout"]["doc"] = "docs/closeout.md"
+        data["repos"]["repo"]["readonly"] = True
+        (self.state / "project.json").write_text(json.dumps(data), encoding="utf-8")
+        board_data = json.loads(self.run_board("project", "--json", expect=0).stdout)
+        proc = self.run_wf("preflight", expect=0)
+        self.assertIn("READONLY-REPOS: repo", proc.stdout)
+        self.assertIn(
+            f"INVARIANTS: {(self.ws / 'docs' / 'invariants.md').resolve()}",
+            proc.stdout,
+        )
+        self.assertEqual(
+            board_data["issues"]["id_prefixes"],
+            [{"prefix": "BUG", "floor": 100}, {"prefix": "EX-IDEA", "floor": 7}],
+        )
+        self.assertEqual(board_data["issues"]["legacy_archives"], ["legacy/bugs.md"])
+        self.assertEqual(board_data["issues"]["repo_dirs"], ["repo"])
+        self.assertTrue(board_data["issues"]["forbid_wikilinks"])
+        self.assertEqual(
+            board_data["closeout"]["doc"],
+            str((self.ws / "docs" / "closeout.md").resolve()),
+        )
 
     # ------------------------------------------------------------------
     # gate

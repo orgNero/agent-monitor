@@ -15,6 +15,8 @@ import {
   badge,
   briefCell,
   briefRel,
+  buildItemRows,
+  buildRepoRows,
   cachePctOf,
   classifyAge,
   classifyHeartbeat,
@@ -24,6 +26,7 @@ import {
   effectiveBatch,
   enc,
   esc,
+  extractItemIds,
   filterBatchesByKind,
   filterBatchesByQuery,
   fmtChange,
@@ -33,6 +36,7 @@ import {
   historyRow,
   isLiveBatch,
   isUpdateStale,
+  itemTableHtml,
   itemsCell,
   kindBadge,
   laneSummaryCell,
@@ -43,6 +47,7 @@ import {
   renderDecisions,
   renderHealth,
   renderNotes,
+  repoTableHtml,
   sessionBtn,
   sessionCell,
   shouldWarnCache,
@@ -536,6 +541,208 @@ describe('sortBatches', () => {
     assert.deepEqual(list.map(b => b.batch), snapshot, 'input array must not be mutated');
     assert.deepEqual(sortBatches([], 'age'), []);
     assert.deepEqual(sortBatches(null, 'tokens'), []);
+  });
+});
+
+describe('extractItemIds', () => {
+  it('extracts single and multiple IDs with uppercase prefixes', () => {
+    assert.deepEqual(extractItemIds('fix BUG-186 now'), ['BUG-186']);
+    assert.deepEqual(extractItemIds('BUG-1 and EX-IDEA-9'), ['BUG-1', 'EX-IDEA-9']);
+    assert.deepEqual(extractItemIds('EX-IDEA-009'), ['EX-IDEA-009']);
+  });
+
+  it('expands ", N" continuations', () => {
+    assert.deepEqual(extractItemIds('BUG-186, 187, 188'), ['BUG-186', 'BUG-187', 'BUG-188']);
+    assert.deepEqual(extractItemIds('EX-IDEA-1, 2'), ['EX-IDEA-1', 'EX-IDEA-2']);
+  });
+
+  it('returns sorted unique IDs', () => {
+    assert.deepEqual(extractItemIds('BUG-2, BUG-1 BUG-2 BUG-1'), ['BUG-1', 'BUG-2']);
+  });
+
+  it('requires an uppercase prefix and a word boundary (parity with DEFAULT_ITEM_RE)', () => {
+    assert.deepEqual(extractItemIds('bug-186'), []);
+    assert.deepEqual(extractItemIds('fooBUG-1'), []);
+    assert.deepEqual(extractItemIds('no ids here'), []);
+  });
+
+  it('is null/empty safe', () => {
+    assert.deepEqual(extractItemIds(null), []);
+    assert.deepEqual(extractItemIds(undefined), []);
+    assert.deepEqual(extractItemIds(''), []);
+  });
+});
+
+describe('buildItemRows', () => {
+  const mk = over => ({
+    batch: 'b', kind: 'team', ts: 0, updated: '', done: false,
+    states: {}, evidence: '', items: [], ...over,
+  });
+
+  it('returns one row per item with a single owner', () => {
+    const rows = buildItemRows([mk({ batch: 't1', items: ['BUG-1'] })]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].item, 'BUG-1');
+    assert.equal(rows[0].owners.length, 1);
+    assert.equal(rows[0].owners[0].batch, 't1');
+    assert.equal(rows[0].owners[0].kind, 'team');
+    assert.deepEqual(rows[0].owners[0].laneIds, []);
+  });
+
+  it('merges duplicate claims into one row with all owners', () => {
+    const rows = buildItemRows([
+      mk({ batch: 't1', kind: 'team', items: ['BUG-2'] }),
+      mk({ batch: 's1', kind: 'ship', items: ['BUG-2'] }),
+    ]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].owners.map(o => o.batch), ['t1', 's1']);
+    assert.deepEqual(rows[0].owners.map(o => o.kind), ['team', 'ship']);
+  });
+
+  it('attributes lanes via _doc.lanes[].items', () => {
+    const rows = buildItemRows([mk({
+      batch: 't1',
+      items: ['BUG-1', 'BUG-2'],
+      _doc: { lanes: [{ id: 'A', items: 'BUG-1' }, { id: 'B', items: 'BUG-2 and BUG-1' }] },
+    })]);
+    assert.deepEqual(rows.find(r => r.item === 'BUG-1').owners[0].laneIds, ['A', 'B']);
+    assert.deepEqual(rows.find(r => r.item === 'BUG-2').owners[0].laneIds, ['B']);
+  });
+
+  it('sorts rows by item ID asc and does not mutate the input', () => {
+    const input = [
+      mk({ batch: 't1', items: ['BUG-2', 'EX-IDEA-9'] }),
+      mk({ batch: 't2', items: ['BUG-1'] }),
+    ];
+    const snapshot = JSON.stringify(input);
+    const rows = buildItemRows(input);
+    assert.deepEqual(rows.map(r => r.item), ['BUG-1', 'BUG-2', 'EX-IDEA-9']);
+    assert.equal(JSON.stringify(input), snapshot, 'input must not be mutated');
+  });
+
+  it('handles null/empty input', () => {
+    assert.deepEqual(buildItemRows(null), []);
+    assert.deepEqual(buildItemRows([]), []);
+  });
+});
+
+describe('buildRepoRows', () => {
+  const mk = over => ({ batch: 'b', kind: 'team', repos: {}, ...over });
+
+  it('collects base pins from the repos map (multi-base repo keeps both)', () => {
+    const rows = buildRepoRows([
+      mk({ batch: 't1', repos: { 'repo-a': 'main@111' } }),
+      mk({ batch: 't2', repos: { 'repo-a': 'main@222' } }),
+    ]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual([...rows[0].bases].sort(), ['main@111', 'main@222']);
+    assert.equal(rows[0].lanes.length, 0);
+    assert.equal(rows[0].merged, 0);
+  });
+
+  it('attributes lanes via lane.repo with sole-repo and multi-repo fallbacks', () => {
+    const rows = buildRepoRows([mk({
+      batch: 't1',
+      repos: { 'repo-a': 'main', 'repo-b': 'dev' },
+      _doc: { lanes: [
+        { id: 'A', repo: 'repo-b', state: 'r', branch: 'team/a', worktree: '/x/.worktrees/wb' },
+        { id: 'B', state: 'd' },
+      ] },
+    })]);
+    const a = rows.find(r => r.repo === 'repo-a');
+    const b = rows.find(r => r.repo === 'repo-b');
+    assert.deepEqual(a.lanes.map(l => l.laneId), ['B']);
+    assert.deepEqual(b.lanes.map(l => l.laneId), ['A', 'B']);
+    assert.equal(b.lanes[0].branch, 'team/a');
+    assert.equal(b.lanes[0].worktree, '/x/.worktrees/wb');
+  });
+
+  it('falls back to the batch sole repo for lanes without repo', () => {
+    const rows = buildRepoRows([mk({
+      batch: 't1',
+      repos: { 'repo-a': 'main' },
+      _doc: { lanes: [{ id: 'A', state: 'r' }] },
+    })]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].lanes.map(l => l.laneId), ['A']);
+  });
+
+  it('counts merge status as state-e lanes over total', () => {
+    const rows = buildRepoRows([mk({
+      batch: 't1',
+      repos: { 'repo-a': 'main' },
+      _doc: { lanes: [
+        { id: 'A', state: 'e' },
+        { id: 'B', state: 'd' },
+        { id: 'C', state: 'r' },
+      ] },
+    })]);
+    assert.equal(rows[0].merged, 1);
+    assert.equal(rows[0].lanes.length, 3);
+  });
+
+  it('sorts by repo name asc and does not mutate the input', () => {
+    const input = [
+      mk({ batch: 't1', repos: { 'repo-b': 'main', 'repo-a': 'main' } }),
+      mk({ batch: 't2', repos: { 'repo-c': 'dev' } }),
+    ];
+    const snapshot = JSON.stringify(input);
+    const rows = buildRepoRows(input);
+    assert.deepEqual(rows.map(r => r.repo), ['repo-a', 'repo-b', 'repo-c']);
+    assert.equal(JSON.stringify(input), snapshot, 'input must not be mutated');
+  });
+
+  it('handles null/empty input', () => {
+    assert.deepEqual(buildRepoRows(null), []);
+    assert.deepEqual(buildRepoRows([]), []);
+  });
+});
+
+describe('item/repo table rendering', () => {
+  const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+  const assertSafe = (html, label) => {
+    assert.ok(!html.includes('<script>'), `${label} leaked <script>: ${html}`);
+    assert.ok(!html.includes('" onclick="'), `${label} leaked attribute injection: ${html}`);
+  };
+
+  it('renders hostile item rows safely', () => {
+    const rows = buildItemRows([{
+      batch: XSS, kind: XSS, ts: 1, updated: XSS, evidence: XSS,
+      items: [XSS],
+      _doc: { lanes: [{ id: XSS, items: XSS }] },
+    }]);
+    const html = itemTableHtml(rows, true, 1_700_000_000_000);
+    assertSafe(html, 'itemTableHtml');
+    assert.ok(!html.includes('warn-pill'), 'single-owner row must not carry a runs pill');
+  });
+
+  it('shows the N-runs pill only for multi-owner items', () => {
+    const rows = buildItemRows([
+      { batch: 't1', kind: 'team', items: ['BUG-1'], states: {}, ts: 1 },
+      { batch: 's1', kind: 'ship', items: ['BUG-1'], states: {}, ts: 2 },
+    ]);
+    const html = itemTableHtml(rows, false, 1_700_000_000_000);
+    assert.ok(html.includes('warn-pill">2 runs</span>'));
+    assert.ok(html.includes('/?batch=t1'));
+    assert.ok(html.includes('/?batch=s1'));
+  });
+
+  it('renders hostile repo rows safely', () => {
+    const rows = buildRepoRows([{
+      batch: XSS,
+      repos: { [XSS]: XSS },
+      _doc: { lanes: [{ id: XSS, state: XSS, branch: XSS, worktree: '/x/.worktrees/' + XSS, repo: XSS }] },
+    }]);
+    const html = repoTableHtml(rows, true, new Set([XSS]));
+    assertSafe(html, 'repoTableHtml');
+    assert.ok(html.includes('repo-tag shared'));
+  });
+
+  it('renders empty-group messages mirroring teamTable', () => {
+    assert.ok(itemTableHtml([], true).includes('no items match'));
+    assert.ok(itemTableHtml([], false).includes('None.'));
+    assert.ok(repoTableHtml([], true).includes('no repos match'));
+    assert.ok(repoTableHtml([], false).includes('None.'));
   });
 });
 

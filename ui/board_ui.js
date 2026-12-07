@@ -2,6 +2,8 @@ import {
   STALE_MS,
   ago,
   badge,
+  buildItemRows,
+  buildRepoRows,
   classifyAge,
   classifyHeartbeat,
   configureThresholds,
@@ -11,6 +13,7 @@ import {
   filterBatchesByQuery,
   fmtTok,
   isUpdateStale,
+  itemTableHtml,
   kindBadge,
   laneSummaryCell,
   laneTableRows,
@@ -20,6 +23,7 @@ import {
   renderDecisions,
   renderHealth,
   renderNotes,
+  repoTableHtml,
   sessionBtn,
   shouldWarnCache,
   sortBatches,
@@ -34,15 +38,19 @@ const batchParam = params.get('batch');
 
 const SORT_KEYS = ['age', 'tokens', 'lanes', 'kind'];
 const KIND_VALUES = ['all', 'team', 'ship', 'agent'];
+const VIEW_VALUES = ['batch', 'item', 'repo'];
+const VIEW_LABELS = { batch: 'Runs', item: 'Items', repo: 'Repos' };
 
 function readViewParams(p) {
   const sort = p.get('sort');
   const kind = p.get('kind');
+  const view = p.get('view');
   return {
     batch: p.get('batch'),
     q: p.get('q') || '',
     sort: SORT_KEYS.includes(sort) ? sort : 'age',
     kind: KIND_VALUES.includes(kind) ? kind : 'all',
+    view: VIEW_VALUES.includes(view) ? view : 'batch',
   };
 }
 
@@ -52,6 +60,7 @@ function syncUrl() {
   if (searchQuery) qs.set('q', searchQuery);
   if (sortKey !== 'age') qs.set('sort', sortKey);
   if (kindFilter !== 'all') qs.set('kind', kindFilter);
+  if (viewMode !== 'batch') qs.set('view', viewMode);
   const s = qs.toString();
   history.replaceState(null, '', s ? '?' + s : location.pathname);
 }
@@ -65,8 +74,15 @@ let healthOpen = true;
 let kindFilter = view.kind;
 let searchQuery = view.q;
 let sortKey = view.sort;
+let viewMode = view.view;
 let rerender = null;
 let ensureDetail = null;
+
+function paintViewButtons() {
+  document.querySelectorAll('[data-view-filter]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.viewFilter === viewMode);
+  });
+}
 
 function tickAges() {
   const now = Date.now();
@@ -173,6 +189,7 @@ function initMonitor() {
 <div id="toolbar" class="filters" style="display:flex;margin:0 0 6px;align-items:center">
   <input id="search-q" type="search" placeholder="Search runs, items, sessions, notes… (/ to focus)" aria-label="Search runs" style="font:inherit;font-size:12px;color:#d7dae0;background:#171b23;border:1px solid #242935;border-radius:6px;padding:3px 9px;min-width:280px">
   <select id="sort-key" class="flt" aria-label="Sort runs">${SORT_KEYS.map(k => `<option value="${k}">${k}</option>`).join('')}</select>
+  <div class="filters" role="group" aria-label="View">${VIEW_VALUES.map(v => `<button class="flt${viewMode === v ? ' on' : ''}" data-view-filter="${v}">${VIEW_LABELS[v]}</button>`).join('')}</div>
 </div>
 <div id="kpi" class="kpi"></div>
 <div id="alerts"></div>
@@ -283,6 +300,7 @@ function initMonitor() {
       kindFilter,
       searchQuery,
       sortKey,
+      viewMode,
     ]);
     if (!force && sig === lastRenderSig) {
       tickAges();
@@ -322,15 +340,26 @@ function initMonitor() {
     document.getElementById('alerts').innerHTML = renderAlerts(dupItems, sharedRepos, repoOwners);
 
     const queryActive = Boolean(searchQuery.trim());
-    const fActive = sortBatches(filterBatchesByQuery(filterBatchesByKind(active, kindFilter), searchQuery), sortKey);
-    const fStale = sortBatches(filterBatchesByQuery(filterBatchesByKind(stale, kindFilter), searchQuery), sortKey);
-    const fDone = sortBatches(filterBatchesByQuery(filterBatchesByKind(done, kindFilter), searchQuery), sortKey);
-
-    let secHtml = `<div class="sec" style="margin-top:6px"><h2>Active runs (${fActive.length})</h2>${teamTable(fActive, true, sharedRepos, now, queryActive)}</div>`;
-    if (fStale.length) {
-      secHtml += `<div class="sec"><h2>Stale / paused runs (${fStale.length})</h2>${teamTable(fStale, false, sharedRepos, now, queryActive)}</div>`;
+    let secHtml;
+    if (viewMode === 'item' || viewMode === 'repo') {
+      const filtered = filterBatchesByQuery(filterBatchesByKind(batches, kindFilter), searchQuery);
+      if (viewMode === 'item') {
+        const rows = buildItemRows(filtered);
+        secHtml = `<div class="sec" style="margin-top:6px"><h2>Items (${rows.length})</h2>${itemTableHtml(rows, queryActive, now)}</div>`;
+      } else {
+        const rows = buildRepoRows(filtered);
+        secHtml = `<div class="sec" style="margin-top:6px"><h2>Repos (${rows.length})</h2>${repoTableHtml(rows, queryActive, sharedRepos)}</div>`;
+      }
+    } else {
+      const fActive = sortBatches(filterBatchesByQuery(filterBatchesByKind(active, kindFilter), searchQuery), sortKey);
+      const fStale = sortBatches(filterBatchesByQuery(filterBatchesByKind(stale, kindFilter), searchQuery), sortKey);
+      const fDone = sortBatches(filterBatchesByQuery(filterBatchesByKind(done, kindFilter), searchQuery), sortKey);
+      secHtml = `<div class="sec" style="margin-top:6px"><h2>Active runs (${fActive.length})</h2>${teamTable(fActive, true, sharedRepos, now, queryActive)}</div>`;
+      if (fStale.length) {
+        secHtml += `<div class="sec"><h2>Stale / paused runs (${fStale.length})</h2>${teamTable(fStale, false, sharedRepos, now, queryActive)}</div>`;
+      }
+      secHtml += `<div class="sec"><h2 class="sec-toggle" data-toggle-completed="1"><span>${completedOpen ? '▾' : '▸'}</span>Completed runs (${fDone.length})</h2>${completedOpen ? teamTable(fDone, false, sharedRepos, now, queryActive) : ''}</div>`;
     }
-    secHtml += `<div class="sec"><h2 class="sec-toggle" data-toggle-completed="1"><span>${completedOpen ? '▾' : '▸'}</span>Completed runs (${fDone.length})</h2>${completedOpen ? teamTable(fDone, false, sharedRepos, now, queryActive) : ''}</div>`;
     document.getElementById('sections').innerHTML = secHtml;
     tickAges();
   }
@@ -425,6 +454,17 @@ document.addEventListener('click', e => {
     kindFilter = flt.dataset.kindFilter;
     syncUrl();
     if (rerender) rerender();
+    return;
+  }
+  const vf = e.target.closest('[data-view-filter]');
+  if (vf) {
+    const v = vf.dataset.viewFilter;
+    if (VIEW_VALUES.includes(v) && v !== viewMode) {
+      viewMode = v;
+      syncUrl();
+      paintViewButtons();
+      if (rerender) rerender();
+    }
     return;
   }
   const comp = e.target.closest('[data-toggle-completed]');

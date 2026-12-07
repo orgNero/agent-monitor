@@ -330,6 +330,155 @@ export function filterBatchesByQuery(list, query) {
   });
 }
 
+// Port of agent_board/state.py DEFAULT_ITEM_RE (same regex, global flag).
+const ITEM_RE = /\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b/g;
+
+// Port of extract_item_ids() (state.py): sorted unique "PREFIX-NUM" ids with
+// ", N" continuations expanded; prefix uppercased.
+export function extractItemIds(text) {
+  if (!text) return [];
+  const ids = new Set();
+  ITEM_RE.lastIndex = 0;
+  let m;
+  while ((m = ITEM_RE.exec(String(text))) !== null) {
+    const prefix = m[1].toUpperCase();
+    ids.add(prefix + '-' + m[2]);
+    for (const extra of (m[3] || '').match(/\d+/g) || []) {
+      ids.add(prefix + '-' + extra);
+    }
+  }
+  return Array.from(ids).sort();
+}
+
+// One row per item ID over the given (already kind/query-filtered) effective
+// batches: all owners, lane attribution via _doc.lanes[].items, no mutation.
+export function buildItemRows(batches) {
+  const rows = new Map();
+  (batches || []).forEach(b => {
+    const kind = b.kind || 'team';
+    const laneClaims = [];
+    if (b._doc && Array.isArray(b._doc.lanes)) {
+      b._doc.lanes.forEach(l => {
+        if (!l || typeof l !== 'object') return;
+        const ids = extractItemIds(l.items);
+        if (ids.length) laneClaims.push({ id: l.id, ids: new Set(ids) });
+      });
+    }
+    (b.items || []).forEach(it => {
+      const laneIds = laneClaims.filter(c => c.ids.has(it)).map(c => c.id);
+      if (!rows.has(it)) rows.set(it, { item: it, owners: [] });
+      rows.get(it).owners.push({
+        batch: b.batch,
+        kind,
+        ts: b.ts || 0,
+        updated: b.updated || '',
+        done: Boolean(b.done),
+        states: b.states || {},
+        evidence: b.evidence || '',
+        laneIds,
+      });
+    });
+  });
+  return Array.from(rows.values()).sort((a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0));
+}
+
+// One row per repo over the given effective batches: base pins from the repos
+// map, attributed lanes (lane.repo → sole repo → all repos), merged = state-e
+// count. No mutation.
+export function buildRepoRows(batches) {
+  const rows = new Map();
+  const ensure = repo => {
+    if (!rows.has(repo)) rows.set(repo, { repo, bases: new Set(), lanes: [] });
+    return rows.get(repo);
+  };
+  (batches || []).forEach(b => {
+    const repos = b.repos || {};
+    const repoKeys = Object.keys(repos);
+    repoKeys.forEach(r => {
+      const row = ensure(r);
+      if (repos[r]) row.bases.add(repos[r]);
+    });
+    const lanes = (b._doc && Array.isArray(b._doc.lanes)) ? b._doc.lanes : [];
+    lanes.forEach(l => {
+      if (!l || typeof l !== 'object') return;
+      const targets = l.repo ? [l.repo] : repoKeys;
+      targets.forEach(r => {
+        ensure(r).lanes.push({
+          batch: b.batch,
+          laneId: l.id || '',
+          state: l.state || 'q',
+          branch: l.branch || '',
+          worktree: l.worktree || '',
+        });
+      });
+    });
+  });
+  const out = Array.from(rows.values());
+  out.forEach(r => { r.merged = r.lanes.filter(l => l.state === 'e').length; });
+  out.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
+  return out;
+}
+
+export function itemTableHtml(rows, queryActive, now = Date.now()) {
+  if (!rows.length) {
+    return `<div class="dim" style="font-size:12px">${queryActive ? 'no items match' : 'None.'}</div>`;
+  }
+  const body = rows.map(r => {
+    const owners = r.owners.map(o =>
+      `${kindBadge(o.kind)}<a href="/?batch=${encodeURIComponent(o.batch)}">${esc(o.batch)}</a>`
+    ).join(' · ');
+    const laneIds = [...new Set(r.owners.flatMap(o => o.laneIds || []))];
+    const lanesHtml = laneIds.length ? laneIds.map(id => esc(id)).join(', ') : '—';
+    const chips = r.owners
+      .flatMap(o => Object.entries(o.states || {}).filter(([, n]) => n))
+      .map(([st, n]) => `<span class="chip s-${esc(st)}" title="${esc(LBL[st] || st)}">${esc(n)} ${esc(LBL[st] || st)}</span>`)
+      .join('');
+    const evidence = [...new Set(r.owners.map(o => o.evidence).filter(Boolean))].map(esc).join(' · ') || '—';
+    const newest = r.owners.reduce((mx, o) => Math.max(mx, o.ts || 0), 0);
+    const liveOwner = r.owners.some(o => !o.done);
+    const pill = r.owners.length > 1 ? `<span class="warn-pill">${r.owners.length} runs</span>` : '';
+    return `<tr>
+<td class="id"><b>${esc(r.item)}</b>${pill}</td>
+<td>${owners}</td>
+<td>${lanesHtml}</td>
+<td><div class="chips">${chips || '<span class="dim">—</span>'}</div></td>
+<td class="ev">${evidence}</td>
+<td style="white-space:nowrap"><span class="dim" data-ago="${newest}" data-live="${liveOwner ? 1 : 0}">${esc(ago(newest, now))}</span></td>
+</tr>`;
+  }).join('');
+  return `<div class="wrap"><table>
+<thead><tr><th>Item</th><th>Owners</th><th>Lanes</th><th>States</th><th>Evidence</th><th>Age</th></tr></thead>
+<tbody>${body}</tbody>
+</table></div>`;
+}
+
+export function repoTableHtml(rows, queryActive, sharedRepos) {
+  if (!rows.length) {
+    return `<div class="dim" style="font-size:12px">${queryActive ? 'no repos match' : 'None.'}</div>`;
+  }
+  const body = rows.map(r => {
+    const shared = sharedRepos && sharedRepos.has(r.repo);
+    const bases = [...r.bases].filter(Boolean).map(esc).join(', ') || '—';
+    const branches = [...new Set(r.lanes.map(l => l.branch).filter(Boolean))].map(esc).join(', ') || '—';
+    const wts = [...new Set(r.lanes.map(l => l.worktree).filter(Boolean))].map(w => wtCell({ worktree: w })).join(' ') || '—';
+    const chips = r.lanes.map(l =>
+      `<span class="chip s-${esc(l.state)}" title="${esc(l.batch + ' · ' + l.laneId + ' (' + (LBL[l.state] || l.state) + ')')}">${esc(l.laneId)}:${esc(l.state)}</span>`
+    ).join('');
+    return `<tr>
+<td><span class="repo-tag${shared ? ' shared' : ''}">${esc(r.repo)}</span></td>
+<td>${bases}</td>
+<td>${branches}</td>
+<td>${wts}</td>
+<td><div class="chips">${chips || '<span class="dim">—</span>'}</div></td>
+<td>${r.merged}/${r.lanes.length}</td>
+</tr>`;
+  }).join('');
+  return `<div class="wrap"><table>
+<thead><tr><th>Repo</th><th>Base</th><th>Branches</th><th>Worktrees</th><th>Lanes</th><th>Merge</th></tr></thead>
+<tbody>${body}</tbody>
+</table></div>`;
+}
+
 function batchTokenTotal(b) {
   const t = (b._doc && sumUsage(b._doc)) || b.tokens;
   return t ? (Number(t.in) || 0) + (Number(t.out) || 0) : 0;

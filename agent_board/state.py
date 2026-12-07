@@ -7,6 +7,8 @@ import re
 import sys
 import time
 
+from . import pricing
+
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 STALE_MS = 12 * 3600 * 1000
@@ -40,7 +42,8 @@ TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "sess
 BLOCKED_ROOT_NAMES = frozenset({
     "board", "sessions.json", "port", "pid", "current", "briefs-root", "archive", "__pycache__",
 })
-EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
+EXTRA = pricing.EXTRA  # rollup shape lives in pricing (pure); aliased for telemetry
+SAMPLES_CAP = pricing.SAMPLES_CAP
 
 _LOCK_FH = None
 
@@ -185,33 +188,6 @@ def _batch_session_lanes(batch, doc):
     return smap
 
 
-def _sum_usage(doc):
-    usage = doc.get("usage")
-    if not isinstance(usage, dict) or not usage:
-        return None
-    totals = {"in": 0, "out": 0, "cache": 0, "reasoning": 0}
-    extras = dict.fromkeys(EXTRA, 0)
-    has = dict.fromkeys(EXTRA, False)
-    for rec in usage.values():
-        if not isinstance(rec, dict):
-            continue
-        for k in totals:
-            totals[k] += int(rec.get(k) or 0)
-        if rec.get("peak_ctx") is not None:
-            extras["peak_ctx"] = max(extras["peak_ctx"], int(rec["peak_ctx"]))
-            has["peak_ctx"] = True
-        for k in ("cache_drops", "cold_in", "steps"):
-            if rec.get(k) is not None:
-                extras[k] += int(rec[k])
-                has[k] = True
-    if not any(totals.values()):
-        return None
-    for k in EXTRA:
-        if has[k]:
-            totals[k] = extras[k]
-    return totals
-
-
 def rebuild_index():
     """Atomically write workspace-wide .team-status/batches.json (caller holds lock)."""
     now_ms = int(time.time() * 1000)
@@ -221,6 +197,7 @@ def rebuild_index():
         by_batch.setdefault(b, []).append(sid)
 
     rows = []
+    prices = pricing.load_prices(ROOT)
     for bid, doc in iter_batches():
         lanes = doc.get("lanes") or []
         states = {}
@@ -250,9 +227,21 @@ def rebuild_index():
             "evidence": first_ev,
             "lead_sessions": sorted(by_batch.get(bid, [])),
         }
-        tok = _sum_usage(doc)
+        tok = pricing.sum_usage(doc, prices)
         if tok:
             row["tokens"] = tok
+        burn = pricing.burn_rate(doc)
+        if burn is not None:
+            burn_row = {"rate": burn}
+            budget = doc.get("budget")
+            if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0 and burn > 0:
+                used = int((tok or {}).get("in") or 0) + int((tok or {}).get("out") or 0)
+                burn_row["eta_ms"] = max(0, int((budget - used) / burn * 1000))
+            row["burn"] = burn_row
+        if isinstance(doc.get("budget"), (int, float)) and not isinstance(doc.get("budget"), bool):
+            row["budget"] = doc["budget"]
+        if isinstance(doc.get("budget_cost"), (int, float)) and not isinstance(doc["budget_cost"], bool):
+            row["budget_cost"] = doc["budget_cost"]
         rows.append(row)
     payload = {
         "ts": now_ms,

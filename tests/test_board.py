@@ -669,6 +669,169 @@ class AgentBoardTest(unittest.TestCase):
         )
         self.assertIn("--cache-drops", r.stderr)
 
+    def test_model_attribution_and_cost_rollup(self):
+        self.run_board(
+            "init", "--batch", "20261207-1000", "--repo", "app",
+            "--lanes", "A=JIRA-70; B=JIRA-71", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_priced", sid="ses_lead")
+        self.run_board("B=r", "--session", "B", "ses_bare", sid="ses_lead")
+        self.run_board(
+            "usage", "--batch", "20261207-1000", "--session", "ses_priced",
+            "--in", "1000000", "--out", "100000", "--model", "anthropic/claude-x", sid=None,
+        )
+        self.run_board(
+            "usage", "--batch", "20261207-1000", "--session", "ses_bare",
+            "--in", "500000", "--out", "50000", sid=None,
+        )
+        doc = json.loads((self.state / "20261207-1000" / "status.json").read_text())
+        self.assertEqual(doc["usage"]["ses_priced"]["model"], "anthropic/claude-x")
+        self.assertNotIn("model", doc["usage"]["ses_bare"])
+
+        # No prices configured -> no cost key, no error
+        idx = json.loads((self.state / "batches.json").read_text())
+        b = [x for x in idx["batches"] if x["batch"] == "20261207-1000"][0]
+        self.assertNotIn("cost", b["tokens"])
+        self.assertEqual(b["tokens"]["in"], 1500000)
+
+        # Prices via env -> exact cost from the priced record only
+        self.run_board(
+            "index",
+            extra_env={"BOARD_TOKEN_PRICES": '{"anthropic/claude-x": {"in": 3, "out": 15}}'},
+        )
+        idx = json.loads((self.state / "batches.json").read_text())
+        b = [x for x in idx["batches"] if x["batch"] == "20261207-1000"][0]
+        # 1e6*3/1e6 + 1e5*15/1e6 = 3.0 + 1.5 = 4.5
+        self.assertEqual(b["tokens"]["cost"], 4.5)
+
+    def test_samples_ring_and_burn_rate(self):
+        self.run_board(
+            "init", "--batch", "20261207-1001", "--repo", "app",
+            "--lanes", "A=JIRA-80", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        # Single sample -> no burn key
+        self.run_board(
+            "usage", "--batch", "20261207-1001", "--session", "ses_impl",
+            "--in", "100", "--out", "50", sid=None,
+        )
+        idx = json.loads((self.state / "batches.json").read_text())
+        b = [x for x in idx["batches"] if x["batch"] == "20261207-1001"][0]
+        self.assertNotIn("burn", b)
+        # 10 more updates -> ring capped at the last 8 samples
+        for n in range(100, 110):
+            self.run_board(
+                "usage", "--batch", "20261207-1001", "--session", "ses_impl",
+                "--in", str(1000 * n), "--out", "50", sid=None,
+            )
+        doc = json.loads((self.state / "20261207-1001" / "status.json").read_text())
+        samples = doc["usage"]["ses_impl"]["samples"]
+        self.assertEqual(len(samples), 8)
+        self.assertEqual([s["in"] for s in samples], [1000 * n for n in range(102, 110)])
+        idx = json.loads((self.state / "batches.json").read_text())
+        b = [x for x in idx["batches"] if x["batch"] == "20261207-1001"][0]
+        self.assertIsInstance(b["burn"]["rate"], (int, float))
+
+    def test_budget_crossings_warn_hard_and_alert(self):
+        self.run_board(
+            "register", "--kind", "ship", "--id", "20261207-1002",
+            "--repo", "app", "--items", "JIRA-90", "--budget", "1000", sid="ses_lead",
+        )
+        doc = json.loads((self.state / "20261207-1002" / "status.json").read_text())
+        self.assertEqual(doc["budget"], 1000)
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        # Below 80%: no event, no alert
+        self.run_board(
+            "usage", "--batch", "20261207-1002", "--session", "ses_impl",
+            "--in", "500", "--out", "0", sid=None,
+        )
+        doc = json.loads((self.state / "20261207-1002" / "status.json").read_text())
+        self.assertNotIn("budget_state", doc)
+        self.assertFalse(any(h.get("kind") == "budget" for h in doc["lanes"][0]["history"]))
+        idx = json.loads((self.state / "batches.json").read_text())
+        self.assertEqual(idx.get("alerts") or [], [])
+        # 84% -> warn event + budget_state + budget-warn alert on lane ALL
+        self.run_board(
+            "usage", "--batch", "20261207-1002", "--session", "ses_impl",
+            "--in", "840", "--out", "0", sid=None,
+        )
+        doc = json.loads((self.state / "20261207-1002" / "status.json").read_text())
+        self.assertEqual(doc["budget_state"], {"tokens": "warn"})
+        budget_events = [h for h in doc["lanes"][0]["history"] if h.get("kind") == "budget"]
+        self.assertEqual(len(budget_events), 1)
+        self.assertEqual(budget_events[0]["text"], "budget warn: 84% of 1000 tokens")
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = idx.get("alerts") or []
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]["lane"], alerts[0]["reason"]), ("ALL", "budget-warn"))
+        # 120% -> hard event + monotonic state + budget-hard alert
+        self.run_board(
+            "usage", "--batch", "20261207-1002", "--session", "ses_impl",
+            "--in", "1200", "--out", "0", sid=None,
+        )
+        doc = json.loads((self.state / "20261207-1002" / "status.json").read_text())
+        self.assertEqual(doc["budget_state"], {"tokens": "hard"})
+        budget_events = [h for h in doc["lanes"][0]["history"] if h.get("kind") == "budget"]
+        self.assertEqual(len(budget_events), 2)
+        self.assertEqual(budget_events[1]["text"], "budget hard: 120% of 1000 tokens")
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = idx.get("alerts") or []
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]["lane"], alerts[0]["reason"]), ("ALL", "budget-hard"))
+
+    def test_budget_cost_crossing_and_late_budget_rearm(self):
+        prices = {"anthropic/claude-x": {"in": 3, "out": 15}}
+        self.run_board(
+            "register", "--kind", "ship", "--id", "20261207-1003",
+            "--repo", "app", "--items", "JIRA-91", "--budget-cost", "5", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        self.run_board(
+            "usage", "--batch", "20261207-1003", "--session", "ses_impl",
+            "--in", "1000000", "--out", "0", "--model", "anthropic/claude-x", sid=None,
+            extra_env={"BOARD_TOKEN_PRICES": json.dumps(prices)},
+        )
+        # Cost 3.0 of 5 -> 60%: below warn
+        doc = json.loads((self.state / "20261207-1003" / "status.json").read_text())
+        self.assertNotIn("budget_state", doc)
+        self.run_board(
+            "usage", "--batch", "20261207-1003", "--session", "ses_impl",
+            "--in", "2000000", "--out", "0", "--model", "anthropic/claude-x", sid=None,
+            extra_env={"BOARD_TOKEN_PRICES": json.dumps(prices)},
+        )
+        # Cost 6.0 of 5 -> hard
+        doc = json.loads((self.state / "20261207-1003" / "status.json").read_text())
+        self.assertEqual(doc["budget_state"], {"cost": "hard"})
+        budget_events = [h for h in doc["lanes"][0]["history"] if h.get("kind") == "budget"]
+        self.assertEqual(len(budget_events), 1)
+        self.assertEqual(budget_events[0]["text"], "budget hard: 120% of 5 cost")
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = idx.get("alerts") or []
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]["lane"], alerts[0]["reason"]), ("ALL", "budget-hard"))
+
+        # Late token budget on an already-over-budget batch re-arms crossing state
+        self.run_board(
+            "--budget", "2500000", sid="ses_lead",
+            extra_env={"BOARD_TOKEN_PRICES": json.dumps(prices)},
+        )
+        doc = json.loads((self.state / "20261207-1003" / "status.json").read_text())
+        self.assertEqual(doc["budget"], 2500000)
+        self.assertNotIn("budget_state", doc)  # re-armed by the global flag
+        # Next usage re-evaluates: cost hard re-fires, tokens now at 80% -> warn
+        self.run_board(
+            "usage", "--batch", "20261207-1003", "--session", "ses_impl",
+            "--in", "2000000", "--out", "0", "--model", "anthropic/claude-x", sid=None,
+            extra_env={"BOARD_TOKEN_PRICES": json.dumps(prices)},
+        )
+        doc = json.loads((self.state / "20261207-1003" / "status.json").read_text())
+        self.assertEqual(doc["budget_state"], {"cost": "hard", "tokens": "warn"})
+        budget_events = [h for h in doc["lanes"][0]["history"] if h.get("kind") == "budget"]
+        self.assertEqual(len(budget_events), 3)
+        # tokens kind is evaluated before cost, so the warn precedes the re-fired hard
+        self.assertEqual(budget_events[-2]["text"], "budget warn: 80% of 2500000 tokens")
+        self.assertEqual(budget_events[-1]["text"], "budget hard: 120% of 5 cost")
+
     def test_unknown_flags_rejected_per_command(self):
         # init: typo fails closed and creates nothing
         r = self.run_board(

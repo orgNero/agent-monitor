@@ -50,7 +50,8 @@ class OpenCodeWatcherTest(unittest.TestCase):
                 tokens_input INTEGER DEFAULT 0,
                 tokens_output INTEGER DEFAULT 0,
                 tokens_reasoning INTEGER DEFAULT 0,
-                tokens_cache_read INTEGER DEFAULT 0
+                tokens_cache_read INTEGER DEFAULT 0,
+                model TEXT
             );
             CREATE TABLE session_part (
                 message_id TEXT,
@@ -107,11 +108,11 @@ class OpenCodeWatcherTest(unittest.TestCase):
         return max(ev["at"] for ev in lane.get("history") or [] if ev.get("from"))
 
     def _insert_session(self, sid, parent_id, *, time_busy, time_idle, time_updated,
-                        outcome=None, tokens=(0, 0, 0, 0), agent="implementer"):
+                        outcome=None, tokens=(0, 0, 0, 0), agent="implementer", model=None):
         conn = sqlite3.connect(self.db_path)
         conn.execute(
-            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (sid, parent_id, agent, time_busy, time_idle, outcome, time_updated, *tokens),
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (sid, parent_id, agent, time_busy, time_idle, outcome, time_updated, *tokens, model),
         )
         conn.commit()
         conn.close()
@@ -178,6 +179,49 @@ class OpenCodeWatcherTest(unittest.TestCase):
         self.assertEqual(doc["usage"]["ses_new"]["out"], 321)
         self.assertEqual(doc["usage"]["ses_new"]["cache"], 555)
         self.assertEqual(doc["usage"]["ses_new"]["reasoning"], 77)
+
+    def test_watcher_sends_model_attribution_and_reresends_on_model_change(self):
+        batch = "20261203-1300"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=BUG-006", sid="ses_lead",
+        )
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session(
+            "ses_impl", "ses_lead", time_busy=now - 5000, time_idle=now,
+            time_updated=now, outcome="succeeded", tokens=(100, 10, 0, 0),
+            model=json.dumps({"id": "claude-x", "providerID": "anthropic"}),
+        )
+        self._run_watcher_once()
+        doc = self._batch_doc(batch)
+        self.assertEqual(doc["usage"]["ses_impl"]["model"], "anthropic/claude-x")
+        # Model-only change (same token totals) re-sends and updates attribution
+        self._update_session(
+            "ses_impl", model=json.dumps({"id": "gpt-y", "providerID": "openai"}),
+        )
+        self._run_watcher_once()
+        doc = self._batch_doc(batch)
+        self.assertEqual(doc["usage"]["ses_impl"]["model"], "openai/gpt-y")
+        self.assertEqual(doc["usage"]["ses_impl"]["in"], 100)
+
+    def test_watcher_malformed_model_json_is_dropped_without_crash(self):
+        batch = "20261203-1300"
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=BUG-007", sid="ses_lead",
+        )
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session(
+            "ses_impl", "ses_lead", time_busy=now - 5000, time_idle=now,
+            time_updated=now, outcome="succeeded", tokens=(100, 10, 0, 0),
+            model="{not-json",
+        )
+        self._run_watcher_once()
+        doc = self._batch_doc(batch)
+        self.assertEqual(doc["usage"]["ses_impl"]["in"], 100)
+        self.assertNotIn("model", doc["usage"]["ses_impl"])
 
     def test_watcher_skips_ambiguous_unrecorded_relaunch(self):
         batch, transition_ms = self._relaunched_lane_setup()
@@ -300,13 +344,13 @@ class OpenCodeWatcherTest(unittest.TestCase):
         now = int(time.time() * 1000)
         conn = sqlite3.connect(self.db_path)
         conn.executemany(
-            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                ("ses_lead", None, "lead", now - 2000, now - 1000, "succeeded", now, 10000, 1500, 500, 80000),
-                ("ses_a_bw", "ses_lead", "brief-writer", now - 8000, now - 6000, "succeeded", now - 6000, 20000, 2000, 1000, 100000),
-                ("ses_a", "ses_lead", "implementer", now, now - 5000, None, now, 50000, 6000, 4000, 250000),
-                ("ses_b", "ses_lead", "brief-writer", now - 5000, now, "failed", now, 8000, 900, 200, 40000),
-                ("ses_c", "ses_lead", "implementer", now - 4000, now - 2000, "succeeded", now, 30000, 3500, 1500, 120000),
+                ("ses_lead", None, "lead", now - 2000, now - 1000, "succeeded", now, 10000, 1500, 500, 80000, None),
+                ("ses_a_bw", "ses_lead", "brief-writer", now - 8000, now - 6000, "succeeded", now - 6000, 20000, 2000, 1000, 100000, None),
+                ("ses_a", "ses_lead", "implementer", now, now - 5000, None, now, 50000, 6000, 4000, 250000, None),
+                ("ses_b", "ses_lead", "brief-writer", now - 5000, now, "failed", now, 8000, 900, 200, 40000, None),
+                ("ses_c", "ses_lead", "implementer", now - 4000, now - 2000, "succeeded", now, 30000, 3500, 1500, 120000, None),
             ],
         )
         conn.executemany(

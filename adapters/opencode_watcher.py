@@ -108,6 +108,42 @@ def classify_session(sess_row, part_row):
     return "working", False, max(time_upd, part_upd)
 
 
+def _row_get(row, key, default=None):
+    """sqlite3.Row raises IndexError on unknown keys; plain dicts raise KeyError."""
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
+
+
+def session_model(row):
+    """Normalize session_v2.model to a stable string key, or None.
+
+    OpenCode stores `{"id": "...", "providerID": "..."}` JSON; other shapes
+    (plain strings, NULL) pass through or drop. Never raises.
+    """
+    raw = _row_get(row, "model")
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if not raw:
+        return None
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None
+        if isinstance(data, dict):
+            pid = data.get("providerID") or data.get("provider")
+            mid = data.get("id") or data.get("modelID")
+            if pid and mid:
+                return f"{pid}/{mid}"
+            if mid:
+                return str(mid)
+        return None
+    return raw
+
+
 def query_sessions(db_path, session_ids, part_sids=None):
     """Read-only SQLite lookup of session_v2 (+ latest session_part for part_sids)."""
     if not session_ids or not db_path.is_file():
@@ -122,7 +158,7 @@ def query_sessions(db_path, session_ids, part_sids=None):
         for sid in session_ids:
             sess = cur.execute(
                 "SELECT id, time_busy, time_idle, idle_outcome, time_updated, "
-                "tokens_input, tokens_output, tokens_reasoning, tokens_cache_read "
+                "tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, model "
                 "FROM session_v2 WHERE id = ?",
                 (sid,),
             ).fetchone()
@@ -317,20 +353,24 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
         )
         if tup == (0, 0, 0, 0):
             continue
-        known = usage_cache.get(ukey) or existing_usage.get(ukey)
-        if tup != known:
-            pending.append((bid, lid, sid, ukey, tup))
+        model = session_model(sess_row)
+        known = usage_cache.get(ukey)
+        if known is None:
+            ex = existing_usage.get(ukey)
+            known = (ex, None) if ex else None
+        if known is None or tup != known[0] or model != known[1]:
+            pending.append((bid, lid, sid, ukey, tup, model))
         elif ukey not in usage_cache:
-            usage_cache[ukey] = tup
+            usage_cache[ukey] = (tup, model)
 
     if pending:
         try:
-            metrics = query_step_metrics(db_path, [sid for _, _, sid, _, _ in pending])
+            metrics = query_step_metrics(db_path, [sid for _, _, sid, _, _, _ in pending])
         except sqlite3.Error:
             metrics = {}
-        for bid, lid, sid, ukey, tup in pending:
-            send_usage(board_bin, state_dir, bid, lid, sid, *tup, metrics.get(sid))
-            usage_cache[ukey] = tup
+        for bid, lid, sid, ukey, tup, model in pending:
+            send_usage(board_bin, state_dir, bid, lid, sid, *tup, metrics.get(sid), model=model)
+            usage_cache[ukey] = (tup, model)
             sent += 1
 
     for stale_key in list(cache.keys()):

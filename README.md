@@ -308,6 +308,12 @@ All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt
 
 `status.json` keeps the four legacy per-session keys (`in`, `out`, `cache`, `reasoning`) and accepts four **optional** cache-health keys without breaking older files: `peak_ctx` (max `input + cache_read` over the session's steps), `cache_drops` (steps where `cache_read` collapsed below 0.7× the previous context), `cold_in` (estimated extra uncached input caused by those drops), and `steps` (assistant step count). Roll-ups stay four-key when no session reports them, so external consumers of the documented shape see no drift; the dashboard only paints its cache-health warning when `cache_drops > 0` or when a record actually carries these metrics and its cache % is below 90.
 
+Model attribution, cost, budgets, and burn rate are likewise optional and backward-compatible:
+
+- `board usage/pulse --model <provider/id>` attributes a session's tokens to a model (the OpenCode watcher does this automatically from `session_v2.model`); usage records also keep a bounded ring of the last 8 `{at, in, out}` samples.
+- Cost rollups: drop a per-workspace `.team-status/prices.json` (`{"<model>": {"in": 3, "out": 15, "cache": 0.3, "reasoning": 15}}`, USD per million tokens) and/or set inline JSON in `BOARD_TOKEN_PRICES` (merged per model key, env wins); the `tokens` rollup gains a `cost` key only when at least one record is priceable, and `batches.json` rows gain a `burn` rate (`tok/s` over the sample ring, plus `eta_ms` when a budget is set).
+- Budgets: `board init/register --budget N --budget-cost X` (or the global `--budget`/`--budget-cost` flags, which re-arm crossing state) warn at 80% and hard-alert at 100% — lane history events plus `budget-warn`/`budget-hard` alert records on the monitor.
+
 ---
 
 ## Workflows (`workflows/`)
@@ -414,6 +420,11 @@ Lanes at `d` with evidence appear in the batch view's **Ready to merge** queue (
 ---
 
 ## Development & Testing
+
+`AGENTS.md` documents the package size and dependency constraints enforced by
+the test suite: every `board`/`agent_board/*.py` file must stay at or under 500
+lines and use only stdlib imports. Files at the ceiling must be split into a new
+module rather than appended to.
 
 Run both unit test suites (matching `.github/workflows/test.yml`):
 

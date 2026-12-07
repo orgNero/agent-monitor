@@ -132,6 +132,7 @@ export function sumUsage(doc, laneId) {
   if (!u || typeof u !== 'object') return null;
   let tin = 0, tout = 0, tcache = 0, treas = 0, count = 0;
   let peak = 0, drops = 0, cold = 0, steps = 0, hasPeak = false, hasMetrics = false;
+  let cost = 0, hasCost = false;
   Object.entries(u).forEach(([, rec]) => {
     if (!rec || typeof rec !== 'object') return;
     if (laneId !== undefined && rec.lane !== laneId) return;
@@ -143,11 +144,12 @@ export function sumUsage(doc, laneId) {
     if (rec.cache_drops != null) { drops += Number(rec.cache_drops) || 0; hasMetrics = true; }
     if (rec.cold_in != null) { cold += Number(rec.cold_in) || 0; hasMetrics = true; }
     if (rec.steps != null) { steps += Number(rec.steps) || 0; hasMetrics = true; }
+    if (rec.cost != null) { cost += Number(rec.cost) || 0; hasCost = true; }
     count++;
   });
   if (!count || (tin === 0 && tout === 0 && tcache === 0 && treas === 0)) return null;
   const cachePct = (tin + tcache) > 0 ? 100 * tcache / (tin + tcache) : null;
-  return {
+  const out = {
     in: tin,
     out: tout,
     cache: tcache,
@@ -160,6 +162,14 @@ export function sumUsage(doc, laneId) {
     metrics: hasMetrics,
     cachePct: cachePct,
   };
+  if (hasCost) out.cost = Math.round(cost * 1e6) / 1e6;
+  return out;
+}
+
+export function fmtCost(v) {
+  const n = Number(v);
+  if (!isFinite(n)) return '—';
+  return '$' + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4));
 }
 
 export function cachePctOf(tok) {
@@ -191,6 +201,7 @@ export function tokTitle(tok, extra) {
   if (tok.cache_drops) parts.push(`cache drops ${tok.cache_drops}${tok.cold_in ? ` (+${fmtTok(tok.cold_in)} cold)` : ''}`);
   if (tok.steps) parts.push(`steps ${tok.steps}`);
   if (tok.reasoning) parts.push(`reasoning: ${(Number(tok.reasoning) || 0).toLocaleString()}`);
+  if (tok.cost != null) parts.push(`cost ≈ ${fmtCost(tok.cost)}`);
   if (tok.sessions > 1) parts.push(`${tok.sessions} sessions`);
   if (extra) parts.push(extra);
   return parts.join(' · ');
@@ -208,6 +219,7 @@ export function aggregateActiveTokens(activeBatches) {
     steps: 0,
     metrics: false,
   };
+  let cost = 0, hasCost = false;
   (activeBatches || []).forEach(b => {
     const t = b && b.tokens;
     if (!t) return;
@@ -215,6 +227,7 @@ export function aggregateActiveTokens(activeBatches) {
     activeTok.out += Number(t.out) || 0;
     activeTok.cache += Number(t.cache) || 0;
     activeTok.reasoning += Number(t.reasoning) || 0;
+    if (t.cost != null) { cost += Number(t.cost) || 0; hasCost = true; }
     if (hasCacheMetrics(t)) {
       activeTok.metrics = true;
       if (t.peak_ctx != null) activeTok.peak_ctx = Math.max(activeTok.peak_ctx, Number(t.peak_ctx) || 0);
@@ -223,6 +236,7 @@ export function aggregateActiveTokens(activeBatches) {
       if (t.steps != null) activeTok.steps += Number(t.steps) || 0;
     }
   });
+  if (hasCost) activeTok.cost = Math.round(cost * 1e6) / 1e6;
   return activeTok;
 }
 
@@ -557,11 +571,32 @@ export function sessionCell(l) {
   return sessionBtn(l && l.session);
 }
 
-export function tokensCell(tok, extra) {
+export function tokensCell(tok, row) {
   if (!tok) return '<span class="dim">—</span>';
   const warn = shouldWarnCache(tok);
   const mark = warn ? '<span class="tok-warn">⚠</span>' : '';
-  return `<span class="tok" title="${esc(tokTitle(tok, extra))}">${mark}<span class="tok-in">${esc(fmtTok(tok.in))}</span><span class="tok-sep">/</span><span class="tok-out">${esc(fmtTok(tok.out))}</span></span>`;
+  const r = row && typeof row === 'object' ? row : null;
+  const used = (Number(tok.in) || 0) + (Number(tok.out) || 0);
+  const titleParts = [tokTitle(tok)];
+  const badges = [];
+  const budgetPct = (limit, value, label) => {
+    const pct = Math.round(100 * value / limit);
+    const cls = pct >= 100 ? 'warn-pill' : (pct >= 80 ? 'tok-warn' : 'dim');
+    badges.push(`<span class="${cls}" title="${esc(label)}">${pct}%</span>`);
+    titleParts.push(`${label}: ${pct}% of budget`);
+  };
+  if (r) {
+    if (typeof r.budget === 'number' && r.budget > 0) budgetPct(r.budget, used, 'tokens');
+    if (typeof r.budget_cost === 'number' && r.budget_cost > 0 && tok.cost != null) {
+      budgetPct(r.budget_cost, Number(tok.cost) || 0, 'cost');
+    }
+    if (r.burn && r.burn.rate > 0) {
+      titleParts.push(`burn ${r.burn.rate} tok/s`);
+      if (r.burn.eta_ms != null) titleParts.push(`eta ${Math.round(r.burn.eta_ms / 60000)}m`);
+    }
+  }
+  const burnTxt = r && r.burn && r.burn.rate > 0 ? ` · ${r.burn.rate} tok/s` : '';
+  return `<span class="tok" title="${esc(titleParts.join(' · '))}">${mark}<span class="tok-in">${esc(fmtTok(tok.in))}</span><span class="tok-sep">/</span><span class="tok-out">${esc(fmtTok(tok.out))}</span></span>${badges.join(' ')}${burnTxt ? `<span class="dim">${esc(burnTxt)}</span>` : ''}`;
 }
 
 export function fmtChange(k, v, doc) {
@@ -682,6 +717,8 @@ export const ALERT_RECORD_LABELS = {
   'dead-session': ['DEAD SESSION', 'err'],
   heartbeat: ['HEARTBEAT STALE', 'warn'],
   stuck: ['STUCK', 'warn'],
+  'budget-warn': ['BUDGET 80%', 'warn'],
+  'budget-hard': ['BUDGET EXCEEDED', 'err'],
 };
 
 export function renderAlertRecords(alerts, now = Date.now()) {

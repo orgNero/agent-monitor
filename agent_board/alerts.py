@@ -26,9 +26,11 @@ NOTIFY_TIMEOUT_S = 2
 
 # reason -> (monitor banner label, css class); single source for the UI mapping
 REASON_LABELS = {
-    "stuck": "STUCK",
-    "heartbeat": "HEARTBEAT STALE",
-    "dead-session": "DEAD SESSION",
+    "stuck": ("STUCK", "warn"),
+    "heartbeat": ("HEARTBEAT STALE", "warn"),
+    "dead-session": ("DEAD SESSION", "err"),
+    "budget-warn": ("BUDGET 80%", "warn"),
+    "budget-hard": ("BUDGET EXCEEDED", "err"),
 }
 
 
@@ -110,6 +112,69 @@ def evaluate(now_ms):
                     "reason": reason,
                     "since": since,
                 })
+    records.extend(_budget_records(now_ms))
+    return records
+
+
+def _budget_records(now_ms):
+    """Batch-level budget alerts: lane "ALL", one record per batch per kind.
+
+    Token budget counts in+out only; the cost budget fires only when at least
+    one usage record is priceable. Lane "ALL" keeps the `_previous_alerts()`
+    cooldown carry-over working (it requires a truthy lane).
+    """
+    from . import pricing  # lazy: pricing is pure; alerts<->state cycle guard
+    prices = pricing.load_prices(state.ROOT)
+    records = []
+    for bid, doc in state.iter_batches():
+        if doc.get("done") or not state.is_live_batch(doc, now_ms):
+            continue
+        budget = doc.get("budget")
+        budget_cost = doc.get("budget_cost")
+        if not isinstance(budget, (int, float)) or isinstance(budget, bool) or budget <= 0:
+            budget = None
+        if not isinstance(budget_cost, (int, float)) or isinstance(budget_cost, bool) or budget_cost <= 0:
+            budget_cost = None
+        if budget is None and budget_cost is None:
+            continue
+        usage = doc.get("usage") or {}
+        total_in_out = 0
+        cost = 0.0
+        has_cost = False
+        since = 0
+        for rec in usage.values():
+            if not isinstance(rec, dict):
+                continue
+            total_in_out += int(rec.get("in") or 0) + int(rec.get("out") or 0)
+            at = rec.get("at")
+            if isinstance(at, (int, float)) and at > since:
+                since = int(at)
+            if prices:
+                rec_cost = pricing.record_cost(rec, prices)
+                if rec_cost is not None:
+                    cost += rec_cost
+                    has_cost = True
+        batch = doc.get("batch") or bid
+        kind = doc.get("kind") or "team"
+        for reason, limit, value in (
+            ("tokens", budget, total_in_out),
+            ("cost", budget_cost, cost if has_cost else None),
+        ):
+            if limit is None or value is None:
+                continue
+            if value >= limit:
+                alert_reason = f"budget-hard"
+            elif value >= 0.8 * limit:
+                alert_reason = "budget-warn"
+            else:
+                continue
+            records.append({
+                "batch": batch,
+                "lane": "ALL",
+                "kind": kind,
+                "reason": alert_reason,
+                "since": since,
+            })
     return records
 
 

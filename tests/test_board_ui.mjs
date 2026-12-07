@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  ALERT_RECORD_LABELS,
   HEALTH_POLL_STALE_MS,
   HEARTBEAT_WARN_SEC,
   LBL,
@@ -30,6 +31,7 @@ import {
   filterBatchesByKind,
   filterBatchesByQuery,
   fmtChange,
+  fmtCost,
   fmtDur,
   fmtTok,
   hasCacheMetrics,
@@ -241,6 +243,79 @@ describe('legacy vs current usage & 7c1a983 cache-health regression', () => {
     assert.equal(aggModern.cold_in, 1200);
     assert.equal(aggModern.steps, 10);
     assert.equal(shouldWarnCache(aggModern), true);
+  });
+});
+
+describe('cost, budgets & burn-rate (EX-IDEA-008)', () => {
+  it('sumUsage sums cost only when records carry it; legacy stays key-neutral', () => {
+    const legacy = sumUsage({ usage: { s1: { lane: 'A', in: 1000, out: 400 } } });
+    assert.equal('cost' in legacy, false);
+    const priced = sumUsage({
+      usage: {
+        s1: { lane: 'A', in: 1000000, out: 0, cost: 3.0 },
+        s2: { lane: 'A', in: 500000, out: 0, cost: 1.5 },
+      },
+    });
+    assert.equal(priced.cost, 4.5);
+    const mixed = sumUsage({
+      usage: {
+        s1: { lane: 'A', in: 1000, out: 0, cost: 0.25 },
+        s2: { lane: 'A', in: 2000, out: 0 },
+      },
+    });
+    assert.equal(mixed.cost, 0.25);
+    assert.equal('cost' in sumUsage({ usage: { s1: { lane: 'A', in: 1, out: 0 } } }), false);
+  });
+
+  it('fmtCost formats dollars with 2dp at >=1 and 4dp below', () => {
+    assert.equal(fmtCost(4.5), '$4.50');
+    assert.equal(fmtCost(1), '$1.00');
+    assert.equal(fmtCost(0.25), '$0.2500');
+    assert.equal(fmtCost(0.0012), '$0.0012');
+    assert.equal(fmtCost(undefined), '—');
+    assert.ok(tokTitle({ in: 1000, out: 0, cost: 2.5 }).includes('cost ≈ $2.50'));
+  });
+
+  it('aggregateActiveTokens sums cost only when any batch row carries it', () => {
+    const agg = aggregateActiveTokens([
+      { tokens: { in: 1000, out: 0, cost: 1.25 } },
+      { tokens: { in: 2000, out: 0 } },
+    ]);
+    assert.equal(agg.cost, 1.25);
+    const legacyAgg = aggregateActiveTokens([{ tokens: { in: 1000, out: 0 } }]);
+    assert.equal('cost' in legacyAgg, false);
+  });
+
+  it('tokensCell renders budget badges (dim <80, warn >=80, err-pill >=100) and burn', () => {
+    const tok = { in: 8400, out: 0 };
+    const dim = tokensCell(tok, { budget: 20000 });
+    assert.ok(dim.includes('<span class="dim" title="tokens">42%</span>'), dim);
+    const warn = tokensCell(tok, { budget: 10000 });
+    assert.ok(warn.includes('<span class="tok-warn" title="tokens">84%</span>'), warn);
+    const hard = tokensCell({ in: 12000, out: 0 }, { budget: 10000 });
+    assert.ok(hard.includes('<span class="warn-pill" title="tokens">120%</span>'), hard);
+    // Cost badge only when the tokens rollup carries cost
+    assert.equal(tokensCell(tok, { budget_cost: 5 }).includes('cost'), false);
+    const costBadge = tokensCell({ ...tok, cost: 6 }, { budget_cost: 5 });
+    assert.ok(costBadge.includes('<span class="warn-pill" title="cost">120%</span>'), costBadge);
+    // Burn suffix + tooltip; eta in minutes
+    const burn = tokensCell(tok, { burn: { rate: 12.3, eta_ms: 120000 } });
+    assert.ok(burn.includes(' · 12.3 tok/s'), burn);
+    assert.ok(burn.includes('burn 12.3 tok/s'), burn);
+    assert.ok(burn.includes('eta 2m'), burn);
+    // Legacy single-arg call stays neutral (no budget badges, no burn suffix)
+    const legacy = tokensCell({ in: 1000, out: 0 });
+    assert.ok(!legacy.includes('tok/s') && !legacy.includes('warn-pill')
+      && !legacy.includes('title="tokens"'), legacy);
+  });
+
+  it('ALERT_RECORD_LABELS carries budget entries', () => {
+    assert.deepEqual(ALERT_RECORD_LABELS['budget-warn'], ['BUDGET 80%', 'warn']);
+    assert.deepEqual(ALERT_RECORD_LABELS['budget-hard'], ['BUDGET EXCEEDED', 'err']);
+    const html = renderAlertRecords([
+      { batch: 'b1', lane: 'ALL', kind: 'team', reason: 'budget-hard', since: Date.now() },
+    ]);
+    assert.ok(html.includes('BUDGET EXCEEDED'), html);
   });
 });
 

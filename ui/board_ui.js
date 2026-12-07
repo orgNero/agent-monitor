@@ -11,6 +11,7 @@ import {
   esc,
   filterBatchesByKind,
   filterBatchesByQuery,
+  fmtCost,
   fmtTok,
   isUpdateStale,
   itemTableHtml,
@@ -288,7 +289,7 @@ function initMonitor() {
 <td>${reposHtml}</td>
 <td>${laneSummaryCell(b)}</td>
 <td class="items-cell" title="${esc(itemsText)}">${esc(itemsText)}</td>
-<td>${tokensCell(b.tokens)}</td>
+<td>${tokensCell(b.tokens, b)}</td>
 <td style="white-space:nowrap"><span class="dim">${esc(b.updated || '—')}</span> <span class="${updStale ? 'stale' : 'dim'}" data-ago="${b.ts || 0}" data-live="${live ? 1 : 0}">${esc(ago(b.ts, now))}</span></td>
 <td style="white-space:nowrap">${leads}</td>
 </tr>` + (isOpen ? teamDrawer(b) : '');
@@ -341,7 +342,7 @@ function initMonitor() {
     });
     if (activeTok.in || activeTok.out) {
       const tokWarn = shouldWarnCache(activeTok);
-      kpis.push(`<div class="kpi-card" title="${esc(tokTitle(activeTok))}">${tokWarn ? '<span class="tok-warn">⚠</span>' : ''}<span class="dim">tokens</span><span class="kpi-num">${esc(fmtTok(activeTok.in))}</span><span class="dim">/</span><span class="kpi-num">${esc(fmtTok(activeTok.out))}</span></div>`);
+      kpis.push(`<div class="kpi-card" title="${esc(tokTitle(activeTok))}">${tokWarn ? '<span class="tok-warn">⚠</span>' : ''}<span class="dim">tokens</span><span class="kpi-num">${esc(fmtTok(activeTok.in))}</span><span class="dim">/</span><span class="kpi-num">${esc(fmtTok(activeTok.out))}</span>${activeTok.cost != null ? `<span class="dim"> · ≈${esc(fmtCost(activeTok.cost))}</span>` : ''}</div>`);
     }
     const allCounts = { all: batches.length, team: 0, ship: 0, agent: 0 };
     batches.forEach(b => { const k = b.kind || 'team'; if (k in allCounts) allCounts[k]++; });

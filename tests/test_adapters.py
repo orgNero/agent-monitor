@@ -209,6 +209,18 @@ class AdapterCommonTest(unittest.TestCase):
             pcmd_min,
             [sys.executable, str(BOARD_BIN), "pulse", "--session", "ses_1", "working"],
         )
+        # Model attribution appended after --session; absent when model is None
+        ucmd_model = c.build_usage_cmd(BOARD_BIN, "ses_1", 100, 20, model="anthropic/claude-x")
+        self.assertEqual(
+            ucmd_model,
+            [
+                sys.executable, str(BOARD_BIN), "usage",
+                "--session", "ses_1", "--model", "anthropic/claude-x",
+                "--in", "100", "--out", "20", "--cache", "0", "--reasoning", "0",
+            ],
+        )
+        ucmd_nomodel = c.build_usage_cmd(BOARD_BIN, "ses_1", 100, 20)
+        self.assertNotIn("--model", ucmd_nomodel)
 
     def test_run_daemon_loop_writes_lastpoll(self):
         c = self.common

@@ -12,15 +12,15 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
   board verify-base <batch> [--lane L]         # advisory base-SHA check for done lanes (records lane.verify)
-  board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--allow-overlap]
+  board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--budget N] [--budget-cost X] [--allow-overlap]
   board init --batch B --repos "r1=main@sha1; r2=dev@sha2" --lanes "A=...; B=..."
-  board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--allow-overlap]
+  board register --kind ship|agent --repo R [--base S] --items "BUG-1" [--title T] [--state b|r] [--id B] [--budget N] [--budget-cost X] [--allow-overlap]
   board agent start --repo R [--base S] [--task T] [--items "..."] [--worktree P] [--state r|b] [--id B] [--allow-overlap]
   board agent update [--batch B] [--state S] [--note T] [--evidence E] [--items "..."] [--repo R] [--branch BR] [--worktree P] [--lane L]
   board agent done [--batch B] [--evidence E] [--note T] [--lane L]
   board agent fail [--batch B] [--note T] [--evidence E] [--lane L]
-  board pulse [--batch B] [--lane L] [--session S] [--tokens-in N --tokens-out N] "<activity>"
-  board usage [--batch B] [--lane L] [--session S] --in N --out N [--cache N] [--reasoning N]
+  board pulse [--batch B] [--lane L] [--session S] [--model M] [--tokens-in N --tokens-out N] "<activity>"
+  board usage [--batch B] [--lane L] [--session S] [--model M] --in N --out N [--cache N] [--reasoning N]
              [--peak-ctx N] [--cache-drops N] [--cold-in N] [--steps N]
   board use <batch>                            # bind an unbound session to a batch
   board --batch <id> ...                       # explicit batch target (safe for subagents)
@@ -116,6 +116,31 @@ def main(argv=None):
         tok = argv[i]
         if tok.startswith("--"):
             key = tok[2:]
+            if key == "budget" or key == "budget_cost":
+                if i + 1 >= len(argv):
+                    state.die(f"--{key} needs a value")
+                val = argv[i + 1]
+                if key == "budget":
+                    try:
+                        n = int(val)
+                    except ValueError:
+                        state.die(f"--budget needs a non-negative integer, got {val!r}")
+                    if n < 0:
+                        state.die(f"--budget must be >= 0, got {n}")
+                    d["budget"] = n
+                else:
+                    try:
+                        x = float(val)
+                    except ValueError:
+                        state.die(f"--budget-cost needs a positive number, got {val!r}")
+                    if not x > 0:
+                        state.die(f"--budget-cost must be positive, got {x}")
+                    d["budget_cost"] = x
+                # re-arm crossing state so new thresholds can fire again
+                d.pop("budget_state", None)
+                changed = True
+                i += 2
+                continue
             if key == "done":
                 d["done"] = True
                 changed = True

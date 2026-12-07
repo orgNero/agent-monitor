@@ -6,21 +6,18 @@ import shutil
 import sys
 import time
 
-from . import alerts, profile, state
+from . import alerts, profile, state, telemetry
 
-INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title"})
-INIT_USAGE = (
-    '[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
-    '[--kind team|ship|agent] [--title T] [--allow-overlap] [--force]'
-)
+INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost"})
+INIT_USAGE = ('[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
+              '[--kind team|ship|agent] [--title T] [--budget N] [--budget-cost X] [--allow-overlap] [--force]')
 REGISTER_FLAGS = frozenset({
-    "kind", "id", "batch", "state", "repos", "repo", "base", "items",
-    "task", "title", "note", "brief", "branch", "worktree", "session",
-})
+    "kind", "id", "batch", "state", "repos", "repo", "base", "items", "task", "title",
+    "note", "brief", "branch", "worktree", "session", "budget", "budget_cost"})
 REGISTER_USAGE = (
-    '[--kind ship|agent] [--repo R] [--base S] [--items "..."] [--title T] '
-    '[--state S] [--id B] [--note T] [--brief P] [--branch BR] [--worktree P] '
-    '[--session S] [--repos "r=br@sha"] [--batch B] [--task T] [--allow-overlap]'
+    '[--kind ship|agent] [--repo R] [--base S] [--items "..."] [--title T] [--state S] [--id B] '
+    '[--note T] [--brief P] [--branch BR] [--worktree P] [--session S] [--repos "r=br@sha"] '
+    '[--batch B] [--task T] [--budget N] [--budget-cost X] [--allow-overlap]'
 )
 AGENT_START_FLAGS = REGISTER_FLAGS - {"kind"}
 AGENT_START_USAGE = (
@@ -70,7 +67,7 @@ def cmd_init(a):
         boolean_flags=("force", "allow_overlap"),
         defaults={
             "batch": None, "repo": "", "base": "", "repos": "", "lanes": "",
-            "kind": "team", "title": "", "force": False, "allow_overlap": False,
+            "kind": "team", "title": "", "force": False, "allow_overlap": False, "budget": None, "budget_cost": None,
         },
     )
     if not opts["batch"]:
@@ -123,6 +120,7 @@ def cmd_init(a):
         "repo": opts["repo"], "base": opts["base"], "repos": repos,
         "done": False, "lanes": lanes, "decisions": [], "notes": [],
     }
+    telemetry.budget_fields(opts, doc)
     state.sync_legacy_repo_fields(doc)
     state.save(p, doc)
     state.bind(batch)
@@ -181,6 +179,7 @@ def _register_single_lane(kind, opts):
         "repo": opts.get("repo", ""), "base": opts.get("base", ""), "repos": repos,
         "done": False, "lanes": [lane], "decisions": [], "notes": [],
     }
+    telemetry.budget_fields(opts, doc)
     state.sync_legacy_repo_fields(doc)
     state.save(p, doc)
     state.bind(batch)
@@ -498,3 +497,4 @@ def cmd_show(a, batch):
         print(f"  {l['id']:<4} {l['state']} {age:>4}  {rtag}{l['items']:<28} {l['evidence']} {l['note']}")
     for x in d.get("decisions", []):
         print(f"  [{x['t']}] {x.get('lane','')}: {x['text']}")
+    for line in telemetry.budget_lines(d): print(line)

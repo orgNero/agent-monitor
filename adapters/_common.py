@@ -457,7 +457,7 @@ def build_pulse_cmd(board_bin, sid, activity, *, batch=None, lane=None, tokens=N
 
 
 def build_usage_cmd(board_bin, sid, tok_in, tok_out, tok_cache=0, tok_reasoning=0,
-                    *, batch=None, lane=None, metrics=None):
+                    *, batch=None, lane=None, metrics=None, model=None):
     """Build argument vector for `board usage`."""
     cmd = [sys.executable, str(board_bin), "usage"]
     if batch:
@@ -466,6 +466,8 @@ def build_usage_cmd(board_bin, sid, tok_in, tok_out, tok_cache=0, tok_reasoning=
         cmd.extend(["--lane", str(lane)])
     if sid:
         cmd.extend(["--session", str(sid)])
+    if model:
+        cmd.extend(["--model", str(model)])
     cmd.extend([
         "--in", str(_nonneg_int(tok_in)),
         "--out", str(_nonneg_int(tok_out)),
@@ -514,12 +516,12 @@ def rekey_session(board_bin, state_dir, batch, lane, sid):
 
 
 def send_usage(board_bin, state_dir, batch, lane, sid, tok_in, tok_out, tok_cache=0,
-               tok_reasoning=0, metrics=None):
+               tok_reasoning=0, metrics=None, model=None):
     if not sid:
         return False
     cmd = build_usage_cmd(
         board_bin, sid, tok_in, tok_out, tok_cache, tok_reasoning,
-        batch=batch, lane=lane, metrics=metrics,
+        batch=batch, lane=lane, metrics=metrics, model=model,
     )
     try:
         r = subprocess.run(

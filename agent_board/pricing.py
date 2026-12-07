@@ -1,0 +1,140 @@
+"""Per-million-token price lookup for cost rollups (EX-IDEA-008).
+
+Pure module: no imports from the package (state/alerts import it; no cycle).
+Prices come from a durable per-workspace `<dir>/prices.json` plus inline JSON
+in `BOARD_TOKEN_PRICES`, merged per model key with the env winning. Every
+entry maps a model key to per-million-token `{in, out, cache, reasoning}`
+prices. Malformed files/JSON/entries are skipped silently — never raises.
+Cost is computed at rollup time and never stored on usage records.
+"""
+import json
+import os
+
+PRICES_ENV = "BOARD_TOKEN_PRICES"
+COUNTERS = ("in", "out", "cache", "reasoning")
+EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
+SAMPLES_CAP = 8  # bounded per-session {at, in, out} ring for burn-rate estimation
+
+
+def _clean_table(raw):
+    """Keep only well-formed {model: {counter: number}} entries; never raises."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, prices in raw.items():
+        if not isinstance(key, str) or not key or not isinstance(prices, dict):
+            continue
+        clean = {}
+        for name in COUNTERS:
+            val = prices.get(name)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                clean[name] = float(val)
+        if clean:
+            out[key] = clean
+    return out
+
+
+def load_prices(dir_path):
+    """Return the merged price table: `<dir_path>/prices.json` overridden by env."""
+    table = {}
+    try:
+        table.update(_clean_table(json.loads((dir_path / "prices.json").read_text())))
+    except (OSError, ValueError, TypeError):
+        pass
+    env = os.environ.get(PRICES_ENV, "").strip()
+    if env:
+        try:
+            table.update(_clean_table(json.loads(env)))
+        except ValueError:
+            pass
+    return table
+
+
+def record_cost(rec, prices):
+    """Cost of one usage record, or None when its model has no price entry."""
+    model = rec.get("model")
+    if not model or not isinstance(model, str) or not prices:
+        return None
+    entry = prices.get(model)
+    if entry is None and "/" in model:
+        entry = prices.get(model.rsplit("/", 1)[1])
+    if not isinstance(entry, dict):
+        return None
+    total = 0.0
+    for name in COUNTERS:
+        val = entry.get(name)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            total += float(rec.get(name) or 0) * float(val)
+    return total / 1e6
+
+
+def sum_usage(doc, prices=None):
+    """Roll up a batch doc's usage records; None when nothing was recorded.
+
+    Legacy four-key shape unless a record carries cache-health extras or a
+    priceable model (conditional `cost` key) — old consumers see no drift.
+    """
+    usage = doc.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        return None
+    totals = {"in": 0, "out": 0, "cache": 0, "reasoning": 0}
+    extras = dict.fromkeys(EXTRA, 0)
+    has = dict.fromkeys(EXTRA, False)
+    cost = 0.0
+    has_cost = False
+    for rec in usage.values():
+        if not isinstance(rec, dict):
+            continue
+        for k in totals:
+            totals[k] += int(rec.get(k) or 0)
+        if rec.get("peak_ctx") is not None:
+            extras["peak_ctx"] = max(extras["peak_ctx"], int(rec["peak_ctx"]))
+            has["peak_ctx"] = True
+        for k in ("cache_drops", "cold_in", "steps"):
+            if rec.get(k) is not None:
+                extras[k] += int(rec[k])
+                has[k] = True
+        rec_cost = record_cost(rec, prices)
+        if rec_cost is not None:
+            cost += rec_cost
+            has_cost = True
+    if not any(totals.values()):
+        return None
+    for k in EXTRA:
+        if has[k]:
+            totals[k] = extras[k]
+    if has_cost:
+        totals["cost"] = round(cost, 6)
+    return totals
+
+
+def burn_rate(doc):
+    """Batch token burn rate (in+out per second) over each session's sample ring.
+
+    Per-session rate = Δ(in+out)/Δt across the buffered samples when ≥2 samples
+    span Δt>0; the batch rate sums the per-session rates. None when no session
+    qualifies (legacy records or a single sample).
+    """
+    usage = doc.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    total = 0.0
+    any_rate = False
+    for rec in usage.values():
+        if not isinstance(rec, dict):
+            continue
+        samples = [s for s in rec.get("samples") or []
+                   if isinstance(s, dict) and isinstance(s.get("at"), (int, float))]
+        if len(samples) < 2:
+            continue
+        first, last = samples[0], samples[-1]
+        dt = (last["at"] - first["at"]) / 1000.0
+        if dt <= 0:
+            continue
+        d_tok = (int(last.get("in") or 0) + int(last.get("out") or 0)
+                 - int(first.get("in") or 0) - int(first.get("out") or 0))
+        total += d_tok / dt
+        any_rate = True
+    if not any_rate:
+        return None
+    return round(total, 1)

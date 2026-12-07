@@ -8,6 +8,7 @@ import {
   deriveMonitorSummary,
   esc,
   filterBatchesByKind,
+  filterBatchesByQuery,
   fmtTok,
   isUpdateStale,
   kindBadge,
@@ -21,6 +22,7 @@ import {
   renderNotes,
   sessionBtn,
   shouldWarnCache,
+  sortBatches,
   statusBadges,
   sumUsage,
   tokTitle,
@@ -30,11 +32,39 @@ import {
 const params = new URLSearchParams(location.search);
 const batchParam = params.get('batch');
 
+const SORT_KEYS = ['age', 'tokens', 'lanes', 'kind'];
+const KIND_VALUES = ['all', 'team', 'ship', 'agent'];
+
+function readViewParams(p) {
+  const sort = p.get('sort');
+  const kind = p.get('kind');
+  return {
+    batch: p.get('batch'),
+    q: p.get('q') || '',
+    sort: SORT_KEYS.includes(sort) ? sort : 'age',
+    kind: KIND_VALUES.includes(kind) ? kind : 'all',
+  };
+}
+
+function syncUrl() {
+  const qs = new URLSearchParams();
+  if (batchParam) qs.set('batch', batchParam);
+  if (searchQuery) qs.set('q', searchQuery);
+  if (sortKey !== 'age') qs.set('sort', sortKey);
+  if (kindFilter !== 'all') qs.set('kind', kindFilter);
+  const s = qs.toString();
+  history.replaceState(null, '', s ? '?' + s : location.pathname);
+}
+
+const view = readViewParams(params);
+
 const openLanes = new Set();
 const openTeams = new Set();
 let completedOpen = true;
 let healthOpen = true;
-let kindFilter = 'all';
+let kindFilter = view.kind;
+let searchQuery = view.q;
+let sortKey = view.sort;
 let rerender = null;
 let ensureDetail = null;
 
@@ -140,10 +170,29 @@ function initSingleBatch(batch) {
 function initMonitor() {
   document.getElementById('title').textContent = 'Workspace monitor';
   document.getElementById('root').innerHTML = `
+<div id="toolbar" class="filters" style="display:flex;margin:0 0 6px;align-items:center">
+  <input id="search-q" type="search" placeholder="Search runs, items, sessions, notes… (/ to focus)" aria-label="Search runs" style="font:inherit;font-size:12px;color:#d7dae0;background:#171b23;border:1px solid #242935;border-radius:6px;padding:3px 9px;min-width:280px">
+  <select id="sort-key" class="flt" aria-label="Sort runs">${SORT_KEYS.map(k => `<option value="${k}">${k}</option>`).join('')}</select>
+</div>
 <div id="kpi" class="kpi"></div>
 <div id="alerts"></div>
 <div id="health"></div>
 <div id="sections"></div>`;
+
+  const searchInput = document.getElementById('search-q');
+  const sortSelect = document.getElementById('sort-key');
+  searchInput.value = searchQuery;
+  sortSelect.value = sortKey;
+  searchInput.addEventListener('input', () => {
+    searchQuery = searchInput.value;
+    syncUrl();
+    if (rerender) rerender();
+  });
+  sortSelect.addEventListener('change', () => {
+    sortKey = SORT_KEYS.includes(sortSelect.value) ? sortSelect.value : 'age';
+    syncUrl();
+    if (rerender) rerender();
+  });
 
   const detailCache = new Map(); // batch -> {raw, doc}
   let lastIndex = null, lastRenderSig = '';
@@ -187,8 +236,10 @@ function initMonitor() {
     </div></td></tr>`;
   }
 
-  function teamTable(list, liveGroup, sharedRepos, now) {
-    if (!list.length) return '<div class="dim" style="font-size:12px">None.</div>';
+  function teamTable(list, liveGroup, sharedRepos, now, queryActive) {
+    if (!list.length) {
+      return `<div class="dim" style="font-size:12px">${queryActive ? 'no runs match' : 'None.'}</div>`;
+    }
     const rows = list.map(b => {
       const isOpen = openTeams.has(b.batch);
       const live = liveGroup;
@@ -230,6 +281,8 @@ function initMonitor() {
       [...openLanes].sort(),
       completedOpen,
       kindFilter,
+      searchQuery,
+      sortKey,
     ]);
     if (!force && sig === lastRenderSig) {
       tickAges();
@@ -268,15 +321,16 @@ function initMonitor() {
 
     document.getElementById('alerts').innerHTML = renderAlerts(dupItems, sharedRepos, repoOwners);
 
-    const fActive = filterBatchesByKind(active, kindFilter);
-    const fStale = filterBatchesByKind(stale, kindFilter);
-    const fDone = filterBatchesByKind(done, kindFilter);
+    const queryActive = Boolean(searchQuery.trim());
+    const fActive = sortBatches(filterBatchesByQuery(filterBatchesByKind(active, kindFilter), searchQuery), sortKey);
+    const fStale = sortBatches(filterBatchesByQuery(filterBatchesByKind(stale, kindFilter), searchQuery), sortKey);
+    const fDone = sortBatches(filterBatchesByQuery(filterBatchesByKind(done, kindFilter), searchQuery), sortKey);
 
-    let secHtml = `<div class="sec" style="margin-top:6px"><h2>Active runs (${fActive.length})</h2>${teamTable(fActive, true, sharedRepos, now)}</div>`;
+    let secHtml = `<div class="sec" style="margin-top:6px"><h2>Active runs (${fActive.length})</h2>${teamTable(fActive, true, sharedRepos, now, queryActive)}</div>`;
     if (fStale.length) {
-      secHtml += `<div class="sec"><h2>Stale / paused runs (${fStale.length})</h2>${teamTable(fStale, false, sharedRepos, now)}</div>`;
+      secHtml += `<div class="sec"><h2>Stale / paused runs (${fStale.length})</h2>${teamTable(fStale, false, sharedRepos, now, queryActive)}</div>`;
     }
-    secHtml += `<div class="sec"><h2 class="sec-toggle" data-toggle-completed="1"><span>${completedOpen ? '▾' : '▸'}</span>Completed runs (${fDone.length})</h2>${completedOpen ? teamTable(fDone, false, sharedRepos, now) : ''}</div>`;
+    secHtml += `<div class="sec"><h2 class="sec-toggle" data-toggle-completed="1"><span>${completedOpen ? '▾' : '▸'}</span>Completed runs (${fDone.length})</h2>${completedOpen ? teamTable(fDone, false, sharedRepos, now, queryActive) : ''}</div>`;
     document.getElementById('sections').innerHTML = secHtml;
     tickAges();
   }
@@ -369,6 +423,7 @@ document.addEventListener('click', e => {
   const flt = e.target.closest('[data-kind-filter]');
   if (flt) {
     kindFilter = flt.dataset.kindFilter;
+    syncUrl();
     if (rerender) rerender();
     return;
   }
@@ -397,7 +452,49 @@ document.addEventListener('click', e => {
   }
 });
 
+function isEditableTarget(el) {
+  if (!el || !el.closest) return false;
+  if (el.closest('input, textarea, select')) return true;
+  return Boolean(el.isContentEditable);
+}
+
 document.addEventListener('keydown', e => {
+  const searchBox = document.getElementById('search-q');
+  const inSearchBox = Boolean(searchBox) && e.target === searchBox;
+
+  if (e.key === 'Escape') {
+    if (inSearchBox && searchQuery) {
+      searchQuery = '';
+      searchBox.value = '';
+      syncUrl();
+      if (rerender) rerender();
+    }
+    return;
+  }
+
+  if (isEditableTarget(e.target)) return;
+
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (searchBox) {
+      e.preventDefault();
+      searchBox.focus();
+    }
+    return;
+  }
+
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const rows = [...document.querySelectorAll('tr.team-row, tr.lane-row')];
+    if (!rows.length) return;
+    e.preventDefault();
+    const cur = rows.indexOf(document.activeElement);
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const next = cur === -1
+      ? (step === 1 ? rows[0] : rows[rows.length - 1])
+      : rows[(cur + step + rows.length) % rows.length];
+    if (next) next.focus();
+    return;
+  }
+
   if (e.key !== 'Enter' && e.key !== ' ') return;
   if (e.target.closest('a,button')) return;
   const lrow = e.target.closest('tr.lane-row[data-lane-key]');

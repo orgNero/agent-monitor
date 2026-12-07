@@ -309,6 +309,53 @@ export function filterBatchesByKind(list, kindFilter) {
   return arr.filter(b => (b.kind || 'team') === kindFilter);
 }
 
+export function filterBatchesByQuery(list, query) {
+  const arr = list || [];
+  const q = String(query == null ? '' : query).trim().toLowerCase();
+  if (!q) return arr.slice();
+  return arr.filter(b => {
+    const parts = [b.batch, b.kind, b.title, b.note, b.evidence];
+    if (Array.isArray(b.items)) parts.push(...b.items);
+    parts.push(...Object.keys(b.repos || {}));
+    if (Array.isArray(b.lead_sessions)) parts.push(...b.lead_sessions);
+    const doc = b._doc;
+    if (doc && Array.isArray(doc.lanes)) {
+      doc.lanes.forEach(l => {
+        if (!l || typeof l !== 'object') return;
+        parts.push(l.id, l.note, l.brief, l.session);
+        if (Array.isArray(l.sessions)) parts.push(...l.sessions);
+      });
+    }
+    return parts.some(p => p != null && String(p).toLowerCase().includes(q));
+  });
+}
+
+function batchTokenTotal(b) {
+  const t = (b._doc && sumUsage(b._doc)) || b.tokens;
+  return t ? (Number(t.in) || 0) + (Number(t.out) || 0) : 0;
+}
+
+export function sortBatches(list, sortKey) {
+  const arr = (list || []).slice();
+  const key = sortKey === 'tokens' || sortKey === 'lanes' || sortKey === 'kind' ? sortKey : 'age';
+  const byId = (a, b) => (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0);
+  if (key === 'tokens') {
+    const totals = new Map(arr.map(b => [b, batchTokenTotal(b)]));
+    arr.sort((a, b) => totals.get(b) - totals.get(a) || byId(a, b));
+  } else if (key === 'lanes') {
+    arr.sort((a, b) => (b.lane_count || 0) - (a.lane_count || 0) || byId(a, b));
+  } else if (key === 'kind') {
+    arr.sort((a, b) => {
+      const ka = a.kind || 'team', kb = b.kind || 'team';
+      if (ka !== kb) return ka < kb ? -1 : 1;
+      return byId(a, b);
+    });
+  } else {
+    arr.sort((a, b) => (b.ts || 0) - (a.ts || 0) || byId(a, b));
+  }
+  return arr;
+}
+
 export function kindBadge(k) {
   const kk = k || 'team';
   return `<span class="kind k-${esc(kk)}">${esc(kk)}</span>`;

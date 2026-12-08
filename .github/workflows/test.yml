@@ -40,15 +40,43 @@ jobs:
         run: python3 -m agent_monitor check
 
   frontend:
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node-version }}
+      - name: Syntax-check UI modules
+        run: |
+          for f in ui/*.js; do
+            node --input-type=module --check < "$f" \
+              || { echo "::error file=$f::ESM syntax error"; exit 1; }
+            echo "ok: $f"
+          done
       - name: Run frontend unit tests
-        run: node --test tests/test_board_ui.mjs
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --experimental-test-coverage \
+            --test-coverage-include='ui/*.js' \
+            tests/test_board_ui.mjs 2>&1 | tee "$RUNNER_TEMP/ui-cov.log"
+      - name: Verify frontend coverage inventory
+        shell: bash
+        run: |
+          DOM_ONLY="board_ui.js brief_ui.js"; fail=0
+          for f in ui/*.js; do b=${f#ui/}
+            if awk -v f="$b" '$2==f{fnd=1}END{exit !fnd}' "$RUNNER_TEMP/ui-cov.log"; then
+              echo "measured: $f"; continue
+            fi
+            case " $DOM_ONLY " in *" $b "*) echo "unmeasured: $f - 0.00% (DOM-only)";;
+              *) echo "::error file=$f::not measured and not DOM_ONLY"; fail=1;; esac
+          done
+          exit $fail
 
   package:
     strategy:

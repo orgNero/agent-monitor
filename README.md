@@ -19,6 +19,7 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Cross-Agent Isolation Guardrails:** prevents concurrent leads, `/ship` runs, loose agents, and subagents from hijacking each other's boards, items, or base checkouts.
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
+- **Machine-Readable Reads & Dry-Run Previews:** `board show --json` and `board check --json` print one parseable JSON line (`schema_version: 1`); every mutating command accepts `--dry-run` to run all validation and print the writes it *would* perform without touching `.team-status/` (`--dry-run --json` gives the same preview as one JSON line).
 - **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
 - **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
@@ -71,6 +72,21 @@ Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically f
 | `AGENT_MONITOR_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
 | `AGENT_MONITOR_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
 | `BOARD_BATCH` | Explicit batch override (same as `--batch`) | *(unset)* |
+
+### Machine-Readable Output & Dry-Run
+
+Read commands accept `--json` and print exactly one JSON line on stdout (nothing else), so hooks and orchestrators can `json.loads(stdout)` safely:
+
+- `board show [--md] [--json]` — `{"schema_version":1,"command":"show","batch",...,"lanes",...,"stats":{"lanes","states","items","repos"}}`. Lane objects, `decisions`, and `notes` are the verbatim `status.json` values; `budget`/`budget_cost`/`budget_state`/`usage` appear only when the batch has them. `--md` and `--json` are mutually exclusive.
+- `board check [--items "..."] [--json]` — `{"schema_version":1,"command":"check","ok","active","stale","requested","conflicts","alerts"}`. The exit code is preserved (`1` on a live item conflict), and `ok` mirrors `not conflicts.items`.
+
+Every mutation (`init`, `register`, `agent start|update|done|fail`, `retry`, `pulse`, `usage`, `use`, `index`, `gc`, and bare lane-token updates like `board A=r`) accepts `--dry-run`: all validation and ownership checks still run and fail closed, but `status.json`, `batches.json`, `sessions.json`, `current`, and `archive/` are never written (no `ROOT.mkdir`, no new `.lock`, no webhook alerts). Human mode prints the plan under `dry-run:`, and `--dry-run --json` prints one line:
+
+```json
+{"schema_version":1,"command":"init","dry_run":true,"applied":false,"writes":["batches.json","status.json:<batch>"],"plan":{...}}
+```
+
+`--json` on a mutating command is valid **only** with `--dry-run` (otherwise exit `2`). Errors stay prose on stderr (`board: <msg>`, exit `2`) with **empty stdout**, so a hook's `json.loads` fails loudly instead of silently succeeding. `project --json`, `health --json`, and `doctor --json` are unchanged.
 
 ---
 

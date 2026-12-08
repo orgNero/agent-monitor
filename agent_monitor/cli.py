@@ -8,7 +8,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board stop                                   # stop the board server
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
-  board check [--items "..."] [--repo R]       # check active runs & overlaps
+  board check [--items "..."] [--repo R] [--json]  # check active runs & overlaps
   board index                                  # rebuild batches.json index
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
@@ -35,17 +35,20 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --note C "blocker text"                # note / gate fact on a lane
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
-  board show [--md]                            # compact summary / markdown table
+  board show [--md] [--json]                   # compact summary / markdown table / JSON
+  board <mutation> --dry-run                   # validate + preview writes (nothing written)
+  board <mutation> --dry-run --json            # one-line machine-readable preview
 """
 import os
 import sys
 import time
 
-from . import commands, doctor, health, profile, retry, server, state, telemetry, verify
+from . import check, commands, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    argv = modes.extract(argv)
     if not argv:
         state.die(__doc__)
     if argv[0] == "_httpd":
@@ -75,7 +78,7 @@ def main(argv=None):
     if argv[0] == "use":
         return commands.cmd_use(argv[1:])
     if argv[0] == "check":
-        return commands.cmd_check(argv[1:])
+        return check.cmd_check(argv[1:])
     if argv[0] == "index":
         return commands.cmd_index(argv[1:])
     if argv[0] == "gc":
@@ -94,7 +97,7 @@ def main(argv=None):
     if not argv:
         state.die("nothing to do")
     if argv[0] == "show":
-        return commands.cmd_show(argv[1:], state.current_batch(for_write=False))
+        return show.cmd_show(argv[1:], state.current_batch(for_write=False))
 
     allow_overlap = False
     if "--allow-overlap" in argv:
@@ -270,4 +273,9 @@ def main(argv=None):
             "state": lane["state"], "text": text,
         })
     state.save(p, d)
-    print(" ".join(f"{l['id']}={l['state']}" for l in d["lanes"] if l["id"] in touched))
+    modes.finish(
+        "update",
+        " ".join(f"{l['id']}={l['state']}" for l in d["lanes"] if l["id"] in touched),
+        {"batch": batch, "lanes": [{"id": l["id"], "state": l["state"]} for l in d["lanes"]],
+         "done": bool(d.get("done")), "decisions": []},
+    )

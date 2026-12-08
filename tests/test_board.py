@@ -1855,6 +1855,149 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["reason"], "stuck")
 
+    # ---- EX-IDEA-019: --json read surface + --dry-run previews ----
+
+    def _init_json_batch(self, batch="20261208-1929", sid="ses_lead"):
+        self.run_board(
+            "init", "--batch", batch, "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=EX-IDEA-019; B=EX-IDEA-020", sid=sid,
+        )
+
+    def test_show_json_is_single_parseable_object(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "show")
+        self.assertEqual(data["batch"], "20261208-1929")
+        self.assertEqual(data["lanes"][0]["id"], "A")
+        self.assertEqual(data["stats"]["lanes"], 2)
+        self.assertEqual(data["stats"]["states"], {"q": 2})
+        self.assertEqual(data["stats"]["items"], ["EX-IDEA-019", "EX-IDEA-020"])
+        self.assertEqual(data["stats"]["repos"], 1)
+
+    def test_show_json_flag_conflicts(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--md", "--json", expect=2)
+        self.assertIn("mutually exclusive", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("show", "--jsn", expect=2)
+        self.assertIn("unknown show flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+        # Default prose output stays unchanged
+        self.assertIn("20261208-1929", self.run_board("show", expect=0).stdout)
+        self.assertTrue(
+            self.run_board("show", "--md", expect=0).stdout.startswith("| # | Items | State |")
+        )
+
+    def test_check_json_conflict_exits_1(self):
+        self.run_board(
+            "init", "--batch", "b-live", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", sid="ses_one",
+        )
+        self.run_board(
+            "init", "--batch", "b-live-2", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", "--allow-overlap", sid="ses_two",
+        )
+        r = self.run_board("check", "--json", "--items", "BUG-501", expect=1)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], False)
+        self.assertEqual(
+            sorted(entry["batch"] for entry in data["conflicts"]["items"]),
+            ["b-live", "b-live-2"],
+        )
+        self.assertEqual(data["conflicts"]["items"][0]["hits"][0]["item"], "BUG-501")
+        self.assertEqual(len(data["active"]), 2)
+        self.assertIsInstance(data["alerts"], list)
+        # Non-overlapping request is clean and exits 0
+        r = self.run_board("check", "--json", "--items", "BUG-999", expect=0)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], True)
+        self.assertEqual(data["conflicts"]["items"], [])
+
+    def test_init_dry_run_writes_nothing(self):
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "dry-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-601", "--dry-run", sid="ses_dry", expect=0,
+        )
+        self.assertIn("dry-run:", r.stdout)
+        self.assertIn("would write:", r.stdout)
+        self.assertIn("dry-run: nothing written", r.stdout)
+        self.assertFalse((self.state / "dry-batch").exists())
+        self.assertFalse((self.state / ".lock").exists())
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_previews_without_writing(self):
+        self._init_json_batch()
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        before = self._gc_snapshot()
+        status_path = self.state / "20261208-1929" / "status.json"
+        status_before = status_path.read_bytes()
+        self.run_board("agent", "update", "--batch", "20261208-1929", "--note", "n",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("pulse", "--batch", "20261208-1929", "step", "--dry-run", sid="ses_impl")
+        self.run_board("usage", "--batch", "20261208-1929", "--in", "1", "--out", "1",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("A=d", "--dry-run", sid="ses_lead")
+        self.assertEqual(self._gc_snapshot(), before)
+        self.assertEqual(status_path.read_bytes(), status_before)
+
+    def test_mutation_json_requires_dry_run(self):
+        r = self.run_board(
+            "init", "--batch", "json-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-701", "--json", expect=2,
+        )
+        self.assertIn("requires --dry-run", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse((self.state / "json-batch").exists())
+
+    def test_json_dry_run_combination(self):
+        r = self.run_board(
+            "init", "--batch", "json-dry", "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=BUG-801; B=BUG-802", "--dry-run", "--json", expect=0,
+        )
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertIs(data["dry_run"], True)
+        self.assertIs(data["applied"], False)
+        self.assertIn("status.json:json-dry", data["writes"])
+        self.assertEqual([lane["id"] for lane in data["plan"]["lanes"]], ["A", "B"])
+        self.assertEqual(data["plan"]["items"], ["BUG-801", "BUG-802"])
+        self.assertFalse((self.state / "json-dry").exists())
+
+    def test_gc_dry_run_json(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--older-than", "7", "--dry-run", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["command"], "gc")
+        self.assertIs(data["dry_run"], True)
+        self.assertEqual(data["plan"]["count"], 1)
+        self.assertEqual(data["plan"]["candidates"][0]["batch"], "20261201-1200")
+        self.assertIn("archive/20261201-1200.json.gz", data["writes"])
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_keeps_validation_errors(self):
+        self._init_json_batch()
+        self.run_board("agent", "update", "--state", "r", sid="ses_lead")
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "overlap", "--repo", "demo-repo",
+            "--lanes", "A=EX-IDEA-019", "--dry-run", expect=2,
+        )
+        self.assertIn("item overlap", r.stderr)
+        self.assertFalse((self.state / "overlap").exists())
+        r = self.run_board("retry", "A", "--dry-run", sid="ses_lead", expect=2)
+        self.assertIn("only failed", r.stderr)
+        self.assertEqual(self._gc_snapshot(), before)
+
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_monitor"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]

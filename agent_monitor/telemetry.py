@@ -1,9 +1,7 @@
 """Telemetry primitives: session-locked pulse heartbeats and token usage recording."""
-import json
-import os
 import time
 
-from . import state
+from . import modes, state
 
 
 def _parse_nonneg_int(flag, val):
@@ -236,7 +234,9 @@ def cmd_pulse(a):
         )
     _check_budget(d, lane["id"], now, ts_str)
     state.save(p, d)
-    print(f"pulse {batch}/{lane['id']}: {text}")
+    modes.finish("pulse", f"pulse {batch}/{lane['id']}: {text}",
+                 {"batch": batch, "lane": lane["id"], "activity": text,
+                  "model": model_opt, "tokens": tok})
 
 
 def cmd_usage(a):
@@ -324,11 +324,6 @@ def cmd_usage(a):
     _check_budget(d, resolved_lane, now, ts_str)
     if changed:
         # Preserve batch ts if already done so final usage sync doesn't resurrect stale/done age
-        if d.get("done"):
-            tmp = p.with_suffix(f".tmp.{os.getpid()}")
-            tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n")
-            tmp.replace(p)
-            state.rebuild_index()
-        else:
-            state.save(p, d)
-    print(f"usage {batch}/{resolved_lane} ({sid}): in={tok['in']} out={tok['out']}")
+        state.save(p, d, keep_ts=bool(d.get("done")))
+    modes.finish("usage", f"usage {batch}/{resolved_lane} ({sid}): in={tok['in']} out={tok['out']}",
+                 {"batch": batch, "lane": resolved_lane, "session": sid, "tokens": tok})

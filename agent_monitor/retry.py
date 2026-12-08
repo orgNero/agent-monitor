@@ -2,7 +2,7 @@
 import os
 import time
 
-from . import state
+from . import modes, state
 from .commands import _parse_flags
 
 RETRY_USAGE = "board retry LANE [--batch B] [--note T] [--keep-session]"
@@ -64,4 +64,5 @@ def cmd_retry(a):
     lane.setdefault("history", []).append(event)
 
     state.save(p, d)
-    print(f"{batch} {lane['id']}={lane['state']} (retried)")
+    modes.finish("retry", f"{batch} {lane['id']}={lane['state']} (retried)",
+                 {"batch": batch, "lane": lane["id"], "from": "x", "to": "q"})

@@ -1,9 +1,11 @@
 """Write-time alert rules for the board: stuck lanes, stale heartbeats, dead sessions.
 
 `evaluate_and_notify()` runs inside `state.rebuild_index()` (every board write) and
-adds an additive `alerts` array to batches.json. Rules are a pure function of the
-current status.json docs; episodes persist via cooldown carry-over of `notified_at`
-in the previous index — there is no separate alert state file.
+in periodic stale-index refreshes (`state.refresh_index_if_stale()`, driven by the
+monitor server ticker and watcher daemons), and adds an additive `alerts` array to
+batches.json. Rules are a pure function of the current status.json docs; episodes
+persist via cooldown carry-over of `notified_at` in the previous index — there is no
+separate alert state file.
 
 Notifiers (webhook/desktop) are optional, env-configured, best-effort, and
 allowlist-redacted: only batch, lane, kind, reason, since, age_ms ever leave the
@@ -246,9 +248,11 @@ def _notify_desktop(rec, now_ms):
 def evaluate_and_notify(now_ms):
     """Evaluate, carry cooldown `notified_at` forward, notify fresh records.
 
-    A record whose (batch, lane, reason) was notified within the cooldown window
-    keeps its old `notified_at` and is not re-notified, so repeated `board index`
-    runs never duplicate records or re-notify (no alert storm).
+    Callers are board writes (`state.rebuild_index`) and periodic stale-index
+    refreshes (`state.refresh_index_if_stale`). A record whose
+    (batch, lane, reason) was notified within the cooldown window keeps its old
+    `notified_at` and is not re-notified, so repeated refreshes never duplicate
+    records or re-notify (no alert storm).
     """
     records = evaluate(now_ms)
     prev = _previous_alerts()

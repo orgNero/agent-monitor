@@ -431,6 +431,103 @@ class AgentMonitorTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(contended, "health should report lock.contended while flock is held")
 
+    def _start_fake_watcher(self, last_poll_ms=None):
+        """Spawn a process whose cmdline matches the opencode watcher markers."""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "opencode_watcher", "run"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(lambda: (proc.terminate(), proc.wait()))
+        (self.state / ".opencode-watcher.pid").write_text(f"{proc.pid}\n")
+        poll = int(time.time() * 1000) if last_poll_ms is None else last_poll_ms
+        (self.state / ".opencode-watcher.pid.lastpoll").write_text(str(poll))
+        return proc
+
+    def test_health_collector_off_with_unbound_lane(self):
+        self.run_board(
+            "init", "--batch", "20261208-1200", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_lead",
+        )
+        self.run_board("A=r", sid="ses_lead")  # running lane with no --session
+        r = self.run_board("health", "--json")
+        payload = json.loads(r.stdout)
+        col = payload["collector"]
+        self.assertEqual(col["state"], "off")
+        self.assertEqual(col["running"], [])
+        self.assertIsNone(col["last_poll_ms"])
+        self.assertEqual(col["live_batches"], 1)
+        self.assertEqual(col["live_lanes"], 2)
+        self.assertEqual(col["unbound_count"], 1)
+        self.assertEqual(col["unbound"], [{"batch": "20261208-1200", "lane": "A"}])
+        self.assertIn("opencode_watcher.py start", col["fix"])
+        self.assertEqual(len(payload["watchers"]), 5)
+        # Payload stays path-free even with the new section
+        self.assertNotIn(str(self.ws), r.stdout)
+
+        human = self.run_board("health").stdout
+        self.assertIn("collector: OFF", human)
+        self.assertIn("ACTION:", human)
+        self.assertIn("unbound lane(s): 20261208-1200/A", human)
+        self.assertIn("opencode_watcher.py start", human)
+
+        # Binding the lane clears the unbound report
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        col = json.loads(self.run_board("health", "--json").stdout)["collector"]
+        self.assertEqual(col["unbound"], [])
+        self.assertEqual(col["unbound_count"], 0)
+
+    def test_health_collector_on_then_stale(self):
+        self.run_board(
+            "init", "--batch", "20261208-1200", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        self._start_fake_watcher()
+        col = {}
+        for _ in range(50):
+            col = json.loads(self.run_board("health", "--json").stdout)["collector"]
+            if col["state"] == "on":
+                break
+            time.sleep(0.05)
+        self.assertEqual(col["state"], "on")
+        self.assertEqual(col["running"], ["opencode-watcher"])
+        self.assertIsNotNone(col["last_poll_ms"])
+        self.assertEqual(col["unbound_count"], 0)
+        self.assertEqual(col["fix"], "")
+        self.assertIn("collector: ON", self.run_board("health").stdout)
+
+        # A healthy watcher suppresses the serve warning
+        r = self.run_board("monitor", sid="ses_lead")
+        self.assertNotIn("no harness watcher", r.stderr)
+
+        # A wedged watcher (poll older than the staleness budget) flips to stale
+        (self.state / ".opencode-watcher.pid.lastpoll").write_text(
+            str(int(time.time() * 1000) - 120_000)
+        )
+        col = json.loads(self.run_board("health", "--json").stdout)["collector"]
+        self.assertEqual(col["state"], "stale")
+        self.assertIn("stop --board", col["fix"])
+        self.assertIn("start --board", col["fix"])
+
+    def test_health_collector_idle_without_live_batch(self):
+        col = json.loads(self.run_board("health", "--json").stdout)["collector"]
+        self.assertEqual(col["state"], "idle")
+        self.assertEqual(col["live_batches"], 0)
+        self.assertEqual(col["unbound"], [])
+        self.assertEqual(col["fix"], "")
+        self.assertIn("collector: IDLE", self.run_board("health").stdout)
+
+    def test_serve_warns_when_no_collector(self):
+        self.run_board(
+            "init", "--batch", "20261208-1200", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101", sid="ses_lead",
+        )
+        r = self.run_board("serve", sid="ses_lead")
+        self.assertTrue(r.stdout.startswith("http://127.0.0.1:"))
+        self.assertIn("no harness watcher", r.stderr)
+        self.assertIn("opencode_watcher.py start", r.stderr)
+
     def test_stale_open_batch_warns_instead_of_blocking(self):
         stale_p = self.state / "20261201-1210" / "status.json"
         stale_p.parent.mkdir()
@@ -1854,6 +1951,94 @@ class AgentMonitorTest(unittest.TestCase):
         alerts = idx.get("alerts") or []
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["reason"], "stuck")
+
+    def test_monitor_tick_records_stuck_alert_for_queued_lanes(self):
+        self.run_board(
+            "init", "--batch", "20261207-0905", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_tick",
+        )
+        r = self.run_board(
+            "monitor", sid="ses_tick", extra_env={"BOARD_INDEX_REFRESH_MS": "50"},
+        )
+        url = r.stdout.strip()
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        init_ts = json.loads((self.state / "batches.json").read_text())["ts"]
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        # Direct JSON write only: no board command, so no lane write can refresh the index.
+        self._backdate_lanes("20261207-0905", at_ms=old)
+        idx = {}
+        for _ in range(40):
+            with urllib.request.urlopen(url + "batches.json") as resp:
+                idx = json.loads(resp.read().decode("utf-8"))
+            if idx.get("alerts"):
+                break
+            time.sleep(0.1)
+        alerts = idx.get("alerts") or []
+        self.assertEqual(
+            sorted((a["lane"], a["reason"], a["since"], a["kind"]) for a in alerts),
+            [("A", "stuck", old, "team"), ("B", "stuck", old, "team")],
+        )
+        doc = json.loads((self.state / "20261207-0905" / "status.json").read_text())
+        self.assertEqual([(l["state"], l["at"]) for l in doc["lanes"]], [("q", old), ("q", old)])
+        self.assertGreater(json.loads((self.state / "batches.json").read_text())["ts"], init_ts)
+
+    def test_index_if_stale_noop_when_fresh(self):
+        self.run_board(
+            "init", "--batch", "20261207-0906", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101",
+            sid="ses_idx_fresh",
+        )
+        before = (self.state / "batches.json").read_bytes()
+        r = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "600000"},
+        )
+        self.assertIn("nothing written", r.stdout)
+        self.assertEqual((self.state / "batches.json").read_bytes(), before)
+
+    def test_index_if_stale_skips_done_batch(self):
+        self.run_board(
+            "init", "--batch", "20261207-0907", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_idx_done",
+        )
+        self.run_board("--done", sid="ses_idx_done")
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        self._backdate_lanes("20261207-0907", at_ms=old)
+        before = (self.state / "batches.json").read_bytes()
+        r = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("nothing written", r.stdout)
+        idx = json.loads((self.state / "batches.json").read_text())
+        self.assertEqual(idx.get("alerts") or [], [])
+        self.assertEqual((self.state / "batches.json").read_bytes(), before)
+
+    def test_index_if_stale_rebuilds_without_duplicates(self):
+        self.run_board(
+            "init", "--batch", "20261207-0908", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_idx_dup",
+        )
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        self._backdate_lanes("20261207-0908", at_ms=old)
+        first = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("indexed", first.stdout)
+        alerts1 = json.loads((self.state / "batches.json").read_text())["alerts"]
+        self.assertEqual(
+            sorted((a["lane"], a["reason"], a["since"]) for a in alerts1),
+            [("A", "stuck", old), ("B", "stuck", old)],
+        )
+        self.assertNotIn("notified_at", alerts1[0])
+        time.sleep(0.01)
+        second = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("indexed", second.stdout)
+        alerts2 = json.loads((self.state / "batches.json").read_text())["alerts"]
+        self.assertEqual(alerts2, alerts1)
 
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_monitor"

@@ -11,6 +11,7 @@ import socket
 import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -302,6 +303,16 @@ def cmd_stop(_a):
         print("no tracked board server running")
 
 
+def _index_ticker():
+    """Refresh the index/alerts while a live batch exists; the HTTP handler stays read-only."""
+    while True:
+        try:
+            state.refresh_index_if_stale()
+        except Exception:
+            pass
+        time.sleep(max(0.05, state.index_refresh_ms() / 1000))
+
+
 def cmd_httpd(a):
     if not a:
         state.die("_httpd needs <port>")
@@ -319,6 +330,7 @@ def cmd_httpd(a):
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
+    threading.Thread(target=_index_ticker, name="board-index-ticker", daemon=True).start()
     try:
         httpd.serve_forever()
     finally:
@@ -392,12 +404,35 @@ def _ensure_server(restart=False, exclude_batch=None):
     return port
 
 
+def _warn_if_no_collector():
+    """Warn once on stderr when live batches exist but no watcher writes them.
+
+    Serve/monitor never spawn a watcher (that lifecycle belongs to the operator
+    and EX-IDEA-023); a silent page is the worst outcome, a loud one is not.
+    """
+    try:
+        col = health.collector_status()
+    except Exception:
+        return
+    if (col.get("live_batches") or 0) <= 0:
+        return
+    if col.get("state") not in ("off", "stale"):
+        return
+    fix = col.get("fix") or "adapters/opencode_watcher.py start --board .team-status/board"
+    print(
+        "board: warning: no harness watcher is running for this workspace — "
+        f"lane activity and tokens will not update; fix: {fix}",
+        file=sys.stderr,
+    )
+
+
 def cmd_serve(a):
     restart = "--restart" in a
     rest = [x for x in a if x != "--restart"]
     batch = rest[0] if rest and not rest[0].startswith("-") else state.current_batch()
     port = _ensure_server(restart=restart, exclude_batch=batch)
     print(f"http://127.0.0.1:{port}/?batch={batch}")
+    _warn_if_no_collector()
 
 
 def cmd_monitor(a):
@@ -406,3 +441,4 @@ def cmd_monitor(a):
     state.rebuild_index()
     port = _ensure_server(restart=restart)
     print(f"http://127.0.0.1:{port}/")
+    _warn_if_no_collector()

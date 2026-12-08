@@ -19,7 +19,7 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Cross-Agent Isolation Guardrails:** prevents concurrent leads, `/ship` runs, loose agents, and subagents from hijacking each other's boards, items, or base checkouts.
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
-- **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
+- **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, a first-class `collector` verdict (watcher running, last-poll freshness, live batches/lanes, and running lanes with no recorded `--session`, with the exact fix command), lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
 - **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
 ---
@@ -245,6 +245,8 @@ Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagent
 #### Zero-Token Harness Adapters (`adapters/`)
 
 All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt changes, open source logs/DBs strictly read-only, never emit file contents or credentials, and delegate session-lock and lane-ownership enforcement to `board pulse` / `board usage` (sharing `adapters/_common.py`):
+
+The watcher lifecycle is operator-run: `board serve` / `board monitor` never start or re-spawn one. Start it once per workspace with `<adapter> start --board <ws>/.team-status/board`; a single instance is enforced by `<ROOT>/.<harness>-watcher.pid` plus a cmdline check; stop it with `stop` or SIGTERM (`board stop` only stops the HTTP server). When live lanes exist and no watcher runs for this workspace, `board serve` prints one stderr warning, the page shows a red banner, and `board health` reports `collector: off` with the exact fix command — `stale` when the watcher runs but its last poll is older than 60 s, and `idle` when there is no live work. Auto-start and idle-exit (`--no-watcher`) remain with EX-IDEA-023.
 
 - **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
   ```bash

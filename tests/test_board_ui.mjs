@@ -47,6 +47,7 @@ import {
   partitionBatches,
   renderAlertRecords,
   renderAlerts,
+  renderCollectorBanner,
   renderDecisions,
   renderHealth,
   renderNotes,
@@ -1051,6 +1052,69 @@ describe('renderHealth', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     // Payload is path-free by contract; renderHealth never emits '/'-joined targets
     assert.ok(!html.includes('/home/'));
+  });
+});
+
+describe('renderCollectorBanner', () => {
+  const now = 1_700_000_000_000;
+  const collector = over => ({ state: 'off', running: [], last_poll_ms: null, live_batches: 0, live_lanes: 0, unbound: [], unbound_count: 0, fix: '', ...over });
+
+  it('is empty when missing, idle, or healthy', () => {
+    assert.equal(renderCollectorBanner(null, now), '');
+    assert.equal(renderCollectorBanner(undefined, now), '');
+    assert.equal(renderCollectorBanner({}, now), '');
+    assert.equal(renderCollectorBanner({ collector: collector({ state: 'idle' }) }, now), '');
+    assert.equal(renderCollectorBanner({ collector: collector({ state: 'on' }) }, now), '');
+  });
+
+  it('stays silent for off with no live batch', () => {
+    assert.equal(renderCollectorBanner({ collector: collector({ state: 'off' }) }, now), '');
+  });
+
+  it('banners no-collector with the fix command for off', () => {
+    const html = renderCollectorBanner({ collector: collector({
+      state: 'off', live_batches: 1, fix: 'adapters/opencode_watcher.py start --board .team-status/board',
+    }) }, now);
+    assert.ok(html.includes('NO COLLECTOR'));
+    assert.ok(html.includes('no harness watcher'));
+    assert.ok(html.includes('opencode_watcher.py start'));
+    assert.ok(html.includes('class="alert err"'));
+  });
+
+  it('banners a wedged watcher for stale', () => {
+    const html = renderCollectorBanner({ collector: collector({
+      state: 'stale', live_batches: 2, running: ['opencode-watcher'],
+      last_poll_ms: now - 120_000, fix: 'adapters/opencode_watcher.py stop --board .team-status/board && adapters/opencode_watcher.py start --board .team-status/board',
+    }) }, now);
+    assert.ok(html.includes('NO COLLECTOR'));
+    assert.ok(html.includes('wedged'));
+    assert.ok(html.includes('2m ago'));
+    assert.ok(html.includes('stop --board'));
+  });
+
+  it('names unbound lanes with the binding command', () => {
+    const html = renderCollectorBanner({ collector: collector({
+      state: 'on', live_batches: 1, live_lanes: 2,
+      unbound: [{ batch: 'B1', lane: 'A' }, { batch: 'B1', lane: 'B' }],
+      unbound_count: 5,
+      fix: 'board --batch B1 --session A <child-session-id>',
+    }) }, now);
+    assert.ok(html.includes('UNBOUND LANE'));
+    assert.ok(html.includes('A, B'));
+    assert.ok(html.includes('+3 more'));
+    assert.ok(html.includes('board --batch B1 --session A'));
+    assert.ok(!html.includes('NO COLLECTOR'));
+  });
+
+  it('escapes hostile batch, lane, and fix strings', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+    const html = renderCollectorBanner({ collector: collector({
+      state: 'off', live_batches: 1, unbound: [{ batch: XSS, lane: XSS }],
+      unbound_count: 1, fix: XSS,
+    }) }, now);
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="alert(2)"'));
+    assert.ok(html.includes('&lt;script&gt;'));
   });
 });
 

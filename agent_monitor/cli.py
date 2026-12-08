@@ -36,6 +36,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
   board show [--md] [--json]                   # compact summary / markdown table / JSON
+  board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]  # read-only standup/retro rollup
   board <mutation> --dry-run                   # validate + preview writes (nothing written)
   board <mutation> --dry-run --json            # one-line machine-readable preview
 """
@@ -43,7 +44,7 @@ import os
 import sys
 import time
 
-from . import check, commands, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
+from . import check, commands, digest, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
@@ -96,6 +97,8 @@ def main(argv=None):
 
     if not argv:
         state.die("nothing to do")
+    if argv[0] == "digest":
+        return digest.cmd_digest(argv[1:])
     if argv[0] == "show":
         return show.cmd_show(argv[1:], state.current_batch(for_write=False))
 

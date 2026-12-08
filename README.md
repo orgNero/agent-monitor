@@ -21,6 +21,7 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
 - **Machine-Readable Reads & Dry-Run Previews:** `board show --json` and `board check --json` print one parseable JSON line (`schema_version: 1`); every mutating command accepts `--dry-run` to run all validation and print the writes it *would* perform without touching `.team-status/` (`--dry-run --json` gives the same preview as one JSON line).
 - **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
+- **Read-Only Digest (`board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]`):** renders a time window of history as a standup (per-batch lanes, events, decisions, notes) or a retro (Summary / Shipped / Failed / Decisions / Still open / Notes), or one JSON line; strictly read-only, so it never writes or touches `status.json`, `batches.json`, `sessions.json`, `current`, or `.lock`.
 - **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
 ---
@@ -79,6 +80,7 @@ Read commands accept `--json` and print exactly one JSON line on stdout (nothing
 
 - `board show [--md] [--json]` — `{"schema_version":1,"command":"show","batch",...,"lanes",...,"stats":{"lanes","states","items","repos"}}`. Lane objects, `decisions`, and `notes` are the verbatim `status.json` values; `budget`/`budget_cost`/`budget_state`/`usage` appear only when the batch has them. `--md` and `--json` are mutually exclusive.
 - `board check [--items "..."] [--json]` — `{"schema_version":1,"command":"check","ok","active","stale","requested","conflicts","alerts"}`. The exit code is preserved (`1` on a live item conflict), and `ok` mirrors `not conflicts.items`.
+- `board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]` — `{"schema_version":1,"command":"digest","format","now","since","until","since_arg","until_arg","all","batch_filter","counts","batches"}`: the window-filtered batches with lanes (sorted by id), newest-first events (adjacent pulses collapsed to one row with `count`/`first_at`/`last_at`), lane/batch token deltas, and decisions/notes anchored to real timestamps. Strictly read-only.
 
 Every mutation (`init`, `register`, `agent start|update|done|fail`, `retry`, `pulse`, `usage`, `use`, `index`, `gc`, and bare lane-token updates like `board A=r`) accepts `--dry-run`: all validation and ownership checks still run and fail closed, but `status.json`, `batches.json`, `sessions.json`, `current`, and `archive/` are never written (no `ROOT.mkdir`, no new `.lock`, no webhook alerts). Human mode prints the plan under `dry-run:`, and `--dry-run --json` prints one line:
 
@@ -87,6 +89,22 @@ Every mutation (`init`, `register`, `agent start|update|done|fail`, `retry`, `pu
 ```
 
 `--json` on a mutating command is valid **only** with `--dry-run` (otherwise exit `2`). Errors stay prose on stderr (`board: <msg>`, exit `2`) with **empty stdout**, so a hook's `json.loads` fails loudly instead of silently succeeding. `project --json`, `health --json`, and `doctor --json` are unchanged.
+
+### Standup & Retro Digest
+
+`board digest` renders the recorded history of a time window as a standup or a retro. It is **strictly read-only**: no `status.json`/`batches.json`/`sessions.json`/`current` writes, no `.lock` creation, and no mtime churn, so it is safe next to live writers.
+
+```bash
+board digest                                   # standup, last 24h, live/open batches
+board digest --since 7d --format retro         # weekly retro
+board digest --since 2026-12-07 --until "2026-12-08 19:30"
+board --batch <id> digest --since 2h           # one batch (ignores the done filter)
+board digest --json                            # one parseable line (schema_version: 1)
+```
+
+- `--since`/`--until` accept a duration (`90m`, `24h`, `7d`, `2w`, `30s`) or a local ISO timestamp (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]`) and form an inclusive window (default: last 24 hours); `--until` must be after `--since`.
+- Open/done filtering: batches marked done are skipped unless `--all`; an explicit `--batch` selects exactly that batch regardless of status. An empty window prints the header plus `_No activity in this window._` and exits `0`.
+- Retro groups the same data into `## Summary`, `## Shipped`, `## Failed`, `## Decisions`, `## Still open`, and `## Notes` (empty sections print `- none`); `--json` emits the same windowed records with counts, windowed token deltas, newest-first events, and collapsed pulse runs.
 
 ---
 

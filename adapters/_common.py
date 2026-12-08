@@ -88,6 +88,33 @@ def resolve_board_and_state(board_arg=None, prog="adapter"):
     return board_bin, state
 
 
+def resolve_boards_and_state(board_args, prog="adapter"):
+    """Resolve repeatable `--board` values into `(pairs, warnings)`.
+
+    Each entry names a board executable; its parent directory is the state dir.
+    Missing entries are skipped with a warning; an all-missing list is fatal.
+    """
+    if not board_args:
+        return [resolve_board_and_state(None, prog=prog)], []
+    pairs = []
+    warnings = []
+    for arg in board_args:
+        board_bin = pathlib.Path(os.path.abspath(os.path.expanduser(arg)))
+        if not board_bin.is_file():
+            warnings.append(f"{prog}: skipping board {arg!r}: not found")
+            continue
+        pairs.append((board_bin, board_bin.parent))
+    if not pairs:
+        die("no usable --board paths", prog=prog)
+    return pairs, warnings
+
+
+def workspace_slug(state_dir):
+    """Short workspace name for status/start detail (`<workspace>/.team-status` -> workspace)."""
+    state_dir = pathlib.Path(state_dir)
+    return state_dir.parent.name if state_dir.name == ".team-status" else state_dir.name
+
+
 def load_thresholds(state_dir):
     """Return the emitted stale_ms threshold from batches.json, else the module fallback."""
     try:
@@ -358,23 +385,13 @@ def _last_state_transition_ms(lane):
     return last
 
 
-def collect_targets(state_dir):
-    """Return (pulse_targets, usage_targets, existing_usage, batch_meta) across active & recently done runs."""
-    now_ms = int(time.time() * 1000)
-    stale_ms = load_thresholds(state_dir)
-    sess_by_batch = {}
-    for sid, bid in _load_sessions_map(state_dir).items():
-        sess_by_batch.setdefault(bid, []).append(sid)
-
-    pulse_targets = []
-    usage_targets = []
-    existing_usage = {}
-    batch_meta = {}
+def _iter_counted_runs(state_dir, now_ms, stale_ms):
+    """Yield `(entry, doc, is_live)` for active and recently-done batch directories."""
+    state_dir = pathlib.Path(state_dir)
     try:
         entries = list(state_dir.iterdir())
     except OSError:
-        return pulse_targets, usage_targets, existing_usage, batch_meta
-
+        return
     for entry in entries:
         if not entry.is_dir() or entry.name.startswith(".") or entry.name in BLOCKED_DIRS:
             continue
@@ -393,7 +410,23 @@ def collect_targets(state_dir):
         is_recent_done = done and ((now_ms - ts) < RECENT_DONE_MS)
         if not is_live and not is_recent_done:
             continue
+        yield entry, doc, is_live
 
+
+def collect_targets(state_dir):
+    """Return (pulse_targets, usage_targets, existing_usage, batch_meta) across active & recently done runs."""
+    state_dir = pathlib.Path(state_dir)
+    now_ms = int(time.time() * 1000)
+    stale_ms = load_thresholds(state_dir)
+    sess_by_batch = {}
+    for sid, bid in _load_sessions_map(state_dir).items():
+        sess_by_batch.setdefault(bid, []).append(sid)
+
+    pulse_targets = []
+    usage_targets = []
+    existing_usage = {}
+    batch_meta = {}
+    for entry, doc, is_live in _iter_counted_runs(state_dir, now_ms, stale_ms):
         bid = doc.get("batch") or entry.name
         lead_sids = list(sess_by_batch.get(bid, []))
         smap = {}
@@ -424,6 +457,14 @@ def collect_targets(state_dir):
                         int(rec.get("reasoning") or 0),
                     )
     return pulse_targets, usage_targets, existing_usage, batch_meta
+
+
+def count_live_batches(state_dir):
+    """Count batches that are not done and younger than the emitted stale threshold."""
+    state_dir = pathlib.Path(state_dir)
+    now_ms = int(time.time() * 1000)
+    stale_ms = load_thresholds(state_dir)
+    return sum(1 for _, _, is_live in _iter_counted_runs(state_dir, now_ms, stale_ms) if is_live)
 
 
 def clean_env(state_dir):
@@ -573,14 +614,22 @@ def is_adapter_pid(pid, script_marker, subcommand="run"):
 
 
 def parse_watcher_args(args, *, source_flag, source_default, prog):
-    opts = {"board": None, "source": str(source_default), "interval": 2.0, "once": False}
+    opts = {
+        "board": None, "boards": [], "source": str(source_default),
+        "interval": 2.0, "once": False, "idle_exit_after": 0.0, "until_empty": False,
+    }
     i = 0
     while i < len(args):
         if args[i] == "--once":
             opts["once"] = True
             i += 1
+        elif args[i] == "--until-empty":
+            opts["until_empty"] = True
+            i += 1
         elif args[i] == "--board" and i + 1 < len(args):
-            opts["board"] = args[i + 1]
+            opts["boards"].append(args[i + 1])
+            if opts["board"] is None:
+                opts["board"] = args[i + 1]
             i += 2
         elif args[i] == source_flag and i + 1 < len(args):
             opts["source"] = args[i + 1]
@@ -591,61 +640,133 @@ def parse_watcher_args(args, *, source_flag, source_default, prog):
             except ValueError:
                 die(f"invalid --interval value {args[i + 1]!r}", prog=prog)
             i += 2
+        elif args[i] == "--idle-exit-after" and i + 1 < len(args):
+            try:
+                val = float(args[i + 1])
+            except ValueError:
+                die(f"invalid --idle-exit-after value {args[i + 1]!r}", prog=prog)
+            if val < 0:
+                die(f"--idle-exit-after must be >= 0, got {args[i + 1]!r}", prog=prog)
+            opts["idle_exit_after"] = val
+            i += 2
         else:
             die(f"unknown argument {args[i]!r}", prog=prog)
     return opts
 
 
-def run_daemon_loop(state_dir, pid_name, step_fn, interval):
-    pf = pid_file(state_dir, pid_name)
-    pf.write_text(f"{os.getpid()}\n")
+def _as_state_dirs(state_dir):
+    if isinstance(state_dir, (str, os.PathLike)):
+        return [pathlib.Path(state_dir)]
+    return [pathlib.Path(entry) for entry in state_dir]
+
+
+def _read_stamp(path):
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _fmt_stamp_age(stamp, now_ms):
+    if stamp is None:
+        return "never"
+    secs = max(0, (now_ms - stamp) // 1000)
+    if secs < 60:
+        return f"{secs}s ago"
+    mins = secs // 60
+    return f"{mins}m ago" if mins < 60 else f"{mins // 60}h ago"
+
+
+def _write_stamp(path, value):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(value))
+    except OSError:
+        pass
+
+
+def _per_dir_count(result, state_dir):
+    if isinstance(result, dict):
+        val = result.get(str(state_dir), result.get(state_dir, 0))
+    else:
+        val = result
+    try:
+        return max(0, int(val or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def run_daemon_loop(state_dir, pid_name, step_fn, interval, *, idle_exit_after=0.0,
+                    live_fn=None, sleep_fn=time.sleep, now_fn=time.time):
+    """Poll every state dir forever, optionally exiting after a fully idle window."""
+    dirs = _as_state_dirs(state_dir)
+    pfs = [pid_file(entry, pid_name) for entry in dirs]
+    for pf in pfs:
+        pf.write_text(f"{os.getpid()}\n")
 
     def _stop(_sig, _frame):
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    idle_since = now_fn()
     try:
         while True:
-            step_fn()
+            result = step_fn()
+            now_ms = int(now_fn() * 1000)
+            for entry in dirs:
+                _write_stamp(entry / (pid_name + ".lastpoll"), now_ms)
+                if _per_dir_count(result, entry) > 0:
+                    _write_stamp(entry / (pid_name + ".lasteffective"), now_ms)
+            if idle_exit_after > 0:
+                live = live_fn() if live_fn else 0
+                try:
+                    live = max(0, int(live or 0))
+                except (TypeError, ValueError):
+                    live = 0
+                if live > 0:
+                    idle_since = now_fn()
+                elif now_fn() - idle_since >= idle_exit_after:
+                    return
+            sleep_fn(interval)
+    finally:
+        for pf in pfs:
             try:
-                (state_dir / (pid_name + ".lastpoll")).write_text(str(int(time.time() * 1000)))
+                if pf.exists() and pf.read_text().strip() == str(os.getpid()):
+                    pf.unlink()
             except OSError:
                 pass
-            time.sleep(interval)
-    finally:
-        try:
-            if pf.exists() and pf.read_text().strip() == str(os.getpid()):
-                pf.unlink()
-        except OSError:
-            pass
 
 
-def start_daemon(script_path, state_dir, pid_name, script_marker, prog, cmd_args, subcommand="run"):
-    pf = pid_file(state_dir, pid_name)
-    if pf.exists():
-        try:
-            pid = int(pf.read_text().strip())
-            if is_adapter_pid(pid, script_marker, subcommand=subcommand):
-                print(f"{prog} already running (pid {pid})")
-                return
-        except ValueError:
-            pass
+def _detail_suffix(detail):
+    return f" · {detail}" if detail else ""
+
+
+def start_daemon(script_path, state_dir, pid_name, script_marker, prog, cmd_args,
+                 subcommand="run", detail=None):
+    dirs = _as_state_dirs(state_dir)
+    pfs = [pid_file(entry, pid_name) for entry in dirs]
+    for pf in pfs:
+        pid = _read_stamp(pf)
+        if pid is not None and is_adapter_pid(pid, script_marker, subcommand=subcommand):
+            print(f"{prog} already running (pid {pid}){_detail_suffix(detail)}")
+            return
     proc = subprocess.Popen(
         [sys.executable, str(pathlib.Path(script_path).resolve()), subcommand, *cmd_args],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
     for _ in range(20):
-        if pf.exists() and pf.read_text().strip() == str(proc.pid):
+        if all(_read_stamp(pf) == proc.pid for pf in pfs):
             break
         time.sleep(0.05)
-    print(f"started {prog} (pid {proc.pid})")
+    print(f"started {prog} (pid {proc.pid}){_detail_suffix(detail)}")
 
 
 def stop_daemon(state_dir, pid_name, script_marker, prog, subcommand="run"):
-    pf = pid_file(state_dir, pid_name)
     stopped = False
-    if pf.exists():
+    for pf in (pid_file(entry, pid_name) for entry in _as_state_dirs(state_dir)):
+        if not pf.exists():
+            continue
         try:
             pid = int(pf.read_text().strip())
             if is_adapter_pid(pid, script_marker, subcommand=subcommand):
@@ -665,16 +786,24 @@ def stop_daemon(state_dir, pid_name, script_marker, prog, subcommand="run"):
 
 
 def status_daemon(state_dir, pid_name, script_marker, subcommand="run"):
-    pf = pid_file(state_dir, pid_name)
-    if pf.exists():
-        try:
-            pid = int(pf.read_text().strip())
-            if is_adapter_pid(pid, script_marker, subcommand=subcommand):
-                print(f"running (pid {pid})")
-                return
-        except ValueError:
-            pass
-    print("stopped")
+    dirs = _as_state_dirs(state_dir)
+    pid = None
+    for entry in dirs:
+        cand = _read_stamp(pid_file(entry, pid_name))
+        if cand is not None and is_adapter_pid(cand, script_marker, subcommand=subcommand):
+            pid = cand
+            break
+    print(f"running (pid {pid})" if pid is not None else "stopped")
+    now_ms = int(time.time() * 1000)
+    for entry in dirs:
+        _, usage_targets, _, _ = collect_targets(entry)
+        targets = len({sid for _, _, sid in usage_targets if sid})
+        poll = _read_stamp(entry / (pid_name + ".lastpoll"))
+        effective = _read_stamp(entry / (pid_name + ".lasteffective"))
+        print(f"board: {workspace_slug(entry)}")
+        print(f"live: {count_live_batches(entry)} batches · targets: {targets} sessions")
+        print(f"last poll: {_fmt_stamp_age(poll, now_ms)} · "
+              f"last effective: {_fmt_stamp_age(effective, now_ms)}")
 
 
 def dispatch_watcher_cli(argv, *, doc, prog, pid_name, script_path, script_marker,
@@ -687,29 +816,44 @@ def dispatch_watcher_cli(argv, *, doc, prog, pid_name, script_path, script_marke
     if sub not in ("start", "stop", "status", "run"):
         die(f"unknown subcommand {sub!r}; use start | stop | status | run", prog=prog)
     opts = parse_watcher_args(rest, source_flag=source_flag, source_default=source_default, prog=prog)
-    board_bin, state_dir = resolve_board_and_state(opts["board"], prog=prog)
+    pairs, warnings = resolve_boards_and_state(opts["boards"], prog=prog)
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    dirs = [state_dir for _, state_dir in pairs]
+    window = opts["idle_exit_after"] or (120.0 if opts["until_empty"] else 0.0)
     if sub == "start":
+        child_args = []
+        for board_bin, _ in pairs:
+            child_args.extend(["--board", str(board_bin)])
+        child_args.extend([source_flag, opts["source"], "--interval", str(opts["interval"])])
+        if window > 0:
+            child_args.extend(["--idle-exit-after", f"{window:g}"])
         start_daemon(
-            script_path, state_dir, pid_name, script_marker, prog,
-            ["--board", str(board_bin), source_flag, opts["source"], "--interval", str(opts["interval"])],
-            subcommand="run",
+            script_path, dirs, pid_name, script_marker, prog, child_args, subcommand="run",
         )
         return
     if sub == "stop":
-        stop_daemon(state_dir, pid_name, script_marker, prog, subcommand="run")
+        stop_daemon(dirs, pid_name, script_marker, prog, subcommand="run")
         return
     if sub == "status":
-        status_daemon(state_dir, pid_name, script_marker, subcommand="run")
+        status_daemon(dirs, pid_name, script_marker, subcommand="run")
         return
     source_path = pathlib.Path(opts["source"]).expanduser()
-    cache = {}
-    usage_cache = {}
+    caches = {str(entry): ({}, {}) for entry in dirs}
+
+    def step_fn():
+        counts = {}
+        for board_bin, state_dir in pairs:
+            cache, usage_cache = caches[str(state_dir)]
+            counts[str(state_dir)] = poll_fn(
+                board_bin, state_dir, source_path, cache, usage_cache)
+        return counts
+
     if opts["once"]:
-        n = poll_fn(board_bin, state_dir, source_path, cache, usage_cache)
-        print(f"updated {n} item(s)")
+        print(f"updated {sum(step_fn().values())} item(s)")
         return
     run_daemon_loop(
-        state_dir, pid_name,
-        lambda: poll_fn(board_bin, state_dir, source_path, cache, usage_cache),
-        opts["interval"],
+        dirs, pid_name, step_fn, opts["interval"],
+        idle_exit_after=window,
+        live_fn=lambda: sum(count_live_batches(entry) for entry in dirs),
     )

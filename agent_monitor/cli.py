@@ -3,8 +3,8 @@
 Tracks multi-lane /team batches, single-item /ship runs, and loose standalone
 agents in one workspace monitor (http://127.0.0.1:<port>/).
 
-  board monitor                                # start/reuse server, print workspace monitor URL
-  board serve [--restart] [batch]              # start/reuse server, print batch URL
+  board monitor [--restart] [--no-watcher]    # start/reuse server + watcher, print workspace monitor URL
+  board serve [--restart] [--no-watcher] [batch]  # start/reuse server + watcher, print batch URL
   board stop                                   # stop the board server
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)

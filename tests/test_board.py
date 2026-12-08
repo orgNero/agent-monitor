@@ -49,9 +49,11 @@ class AgentMonitorTest(unittest.TestCase):
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
                          "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_MONITOR_ITEM_REGEX")
+                         "AGENT_MONITOR_ITEM_REGEX", "AGENT_MONITOR_WATCHER",
+                         "AGENT_MONITOR_NO_WATCHER")
         }
         env["AGENT_MONITOR_BRIEFS"] = str(self.briefs)
+        env["AGENT_MONITOR_NO_WATCHER"] = "1"
         if sid is not None:
             env["AGENT_MONITOR_SESSION_ID"] = sid
         if extra_env:
@@ -387,6 +389,32 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertNotIn(str(self.briefs), r.stdout)
         r2 = self.run_board("health", "--bogus", expect=2)
         self.assertIn("unknown health flag", r2.stderr)
+
+    def test_serve_no_watcher_keeps_single_url_line(self):
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "no watcher",
+            "--id", "agent-nowatcher", sid="ses_nowatcher",
+        )
+        for command in ("serve", "monitor"):
+            r = self.run_board(
+                command, "--no-watcher",
+                extra_env={"AGENT_MONITOR_NO_WATCHER": ""}, sid="ses_nowatcher",
+            )
+            lines = r.stdout.splitlines()
+            self.assertEqual(len(lines), 1, f"{command} stdout={r.stdout!r}")
+            self.assertTrue(lines[0].startswith("http://127.0.0.1:"))
+            self.assertFalse((self.state / ".opencode-watcher.pid").exists())
+
+    def test_init_links_board_for_later_watcher_start(self):
+        self.board.unlink()
+        r = self.run_board(
+            "init", "--batch", "20261208-1800", "--repo", "app",
+            "--lanes", "A=BUG-101", sid="ses_init_link", board_path=BOARD_BIN,
+            extra_env={"AGENT_MONITOR_DIR": str(self.state)},
+        )
+        self.assertIn("board 20261208-1800: 1 lanes (team)", r.stdout)
+        self.assertTrue(self.board.is_symlink())
+        self.assertEqual(self.board.resolve(), BOARD_BIN.resolve())
 
     def test_health_endpoint_served(self):
         self.run_board(
@@ -1576,9 +1604,11 @@ class AgentMonitorTest(unittest.TestCase):
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
                          "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_MONITOR_ITEM_REGEX")
+                         "AGENT_MONITOR_ITEM_REGEX", "AGENT_MONITOR_WATCHER",
+                         "AGENT_MONITOR_NO_WATCHER")
         }
         env["PYTHONPATH"] = ""
+        env["AGENT_MONITOR_NO_WATCHER"] = "1"
 
         def run_link(*args, expect=0):
             r = subprocess.run(

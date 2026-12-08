@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -242,6 +244,158 @@ class AdapterCommonTest(unittest.TestCase):
             self.assertLess(abs(int(time.time() * 1000) - ts), 10000)
             self.assertFalse((state_dir / pid_name).exists(), "pid file should be cleaned up")
 
+    def test_parse_watcher_args_supports_repeated_boards_and_idle_flags(self):
+        c = self.common
+        opts = c.parse_watcher_args(
+            ["--board", "/a/.team-status/board", "--board", "/b/board",
+             "--until-empty", "--idle-exit-after", "30", "--once"],
+            source_flag="--db", source_default="/default", prog="adapter",
+        )
+        self.assertEqual(opts["boards"], ["/a/.team-status/board", "/b/board"])
+        self.assertEqual(opts["board"], "/a/.team-status/board")
+        self.assertEqual(opts["idle_exit_after"], 30.0)
+        self.assertTrue(opts["until_empty"])
+        self.assertTrue(opts["once"])
+        for bad in ("-1", "abc"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                c.parse_watcher_args(
+                    ["--idle-exit-after", bad], source_flag="--db",
+                    source_default="/default", prog="adapter",
+                )
+
+    def test_resolve_boards_and_state_skips_missing_entries_and_dies_when_all_missing(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            good = root / "good" / ".team-status" / "board"
+            good.parent.mkdir(parents=True)
+            good.write_text("#!/usr/bin/env python3\n")
+            missing = root / "missing" / ".team-status" / "board"
+            pairs, warnings = c.resolve_boards_and_state(
+                [str(good), str(missing)], prog="adapter")
+            self.assertEqual(pairs, [(good, good.parent)])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("skipping board", warnings[0])
+            self.assertEqual(c.workspace_slug(good.parent), "good")
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                c.resolve_boards_and_state([str(missing)], prog="adapter")
+
+    def test_run_daemon_loop_idle_exit_uses_injected_clock_and_keeps_state(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = pathlib.Path(td)
+            status = state_dir / "status.json"
+            status.write_text('{"untouched": true}')
+            clock = {"t": 1000.0}
+            calls = {"n": 0}
+
+            def step_fn():
+                calls["n"] += 1
+
+            c.run_daemon_loop(
+                state_dir, ".idle.pid", step_fn, 30, idle_exit_after=120,
+                live_fn=lambda: 0,
+                sleep_fn=lambda sec: clock.__setitem__("t", clock["t"] + sec),
+                now_fn=lambda: clock["t"],
+            )
+            self.assertGreaterEqual(calls["n"], 4)
+            self.assertFalse((state_dir / ".idle.pid").exists())
+            self.assertTrue((state_dir / ".idle.pid.lastpoll").exists())
+            self.assertFalse((state_dir / ".idle.pid.lasteffective").exists())
+            self.assertEqual(status.read_text(), '{"untouched": true}')
+
+    def test_run_daemon_loop_never_exits_while_live(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = pathlib.Path(td)
+            clock = {"t": 0.0}
+            calls = {"n": 0}
+
+            def step_fn():
+                calls["n"] += 1
+                if calls["n"] > 3:
+                    raise SystemExit(0)
+
+            with self.assertRaises(SystemExit):
+                c.run_daemon_loop(
+                    state_dir, ".live.pid", step_fn, 30, idle_exit_after=120,
+                    live_fn=lambda: 1,
+                    sleep_fn=lambda sec: clock.__setitem__("t", clock["t"] + sec),
+                    now_fn=lambda: clock["t"],
+                )
+            self.assertEqual(calls["n"], 4)
+            self.assertFalse((state_dir / ".live.pid").exists())
+
+    def test_run_daemon_loop_multi_dir_stamps_and_live_counts(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            first = root / "first"
+            second = root / "second"
+            for path in (first, second):
+                path.mkdir()
+                batch = path / "b1"
+                batch.mkdir()
+                (batch / "status.json").write_text(json.dumps({
+                    "batch": "b1", "ts": int(time.time() * 1000),
+                    "lanes": [{"id": "A", "session": "s-" + path.name, "state": "r"}],
+                }))
+            clock = {"t": 0.0}
+            calls = {"n": 0}
+
+            def step_fn():
+                calls["n"] += 1
+                return {str(first): 2, str(second): 0}
+
+            c.run_daemon_loop(
+                [first, second], ".multi.pid", step_fn, 60, idle_exit_after=60,
+                live_fn=lambda: 0,
+                sleep_fn=lambda sec: clock.__setitem__("t", clock["t"] + sec),
+                now_fn=lambda: clock["t"],
+            )
+            self.assertEqual(calls["n"], 2)
+            for path in (first, second):
+                self.assertTrue((path / ".multi.pid.lastpoll").exists())
+            self.assertTrue((first / ".multi.pid.lasteffective").exists())
+            self.assertFalse((second / ".multi.pid.lasteffective").exists())
+            self.assertEqual(c.count_live_batches(first), 1)
+            self.assertEqual(c.count_live_batches(second), 1)
+
+    def test_status_daemon_keeps_first_line_and_names_workspaces(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            states = []
+            for name, sessions in (("alpha", ["s1"]), ("beta", ["s2", "s3"])):
+                state_dir = root / name / ".team-status"
+                state_dir.mkdir(parents=True)
+                (state_dir / "board").write_text("#!/usr/bin/env python3\n")
+                batch = state_dir / "b1"
+                batch.mkdir()
+                (batch / "status.json").write_text(json.dumps({
+                    "batch": "b1", "ts": int(time.time() * 1000),
+                    "lanes": [{"id": "A", "session": sid, "state": "r"} for sid in sessions],
+                }))
+                states.append(state_dir)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                c.status_daemon(states, ".test.pid", "test_marker")
+            lines = out.getvalue().splitlines()
+            self.assertEqual(lines[0], "stopped")
+            self.assertIn("board: alpha", lines)
+            self.assertIn("live: 1 batches · targets: 1 sessions", lines)
+            self.assertIn("board: beta", lines)
+            self.assertIn("live: 1 batches · targets: 2 sessions", lines)
+            self.assertIn("last poll: never · last effective: never", lines)
+
+            now_ms = int(time.time() * 1000)
+            (states[0] / ".test.pid.lastpoll").write_text(str(now_ms))
+            (states[0] / ".test.pid.lasteffective").write_text(str(now_ms))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                c.status_daemon(states[0], ".test.pid", "test_marker")
+            self.assertIn("last poll: 0s ago · last effective: 0s ago", out.getvalue())
+
 
 class _BoardFixtureMixin:
     def _setup_board(self):
@@ -455,7 +609,7 @@ class ClaudeCodeWatcherTest(_BoardFixtureMixin, unittest.TestCase):
             [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
             capture_output=True, text=True, check=True,
         )
-        self.assertEqual(st0.stdout.strip(), "stopped")
+        self.assertEqual(st0.stdout.splitlines()[0], "stopped")
 
         try:
             start = subprocess.run(
@@ -470,7 +624,7 @@ class ClaudeCodeWatcherTest(_BoardFixtureMixin, unittest.TestCase):
                 [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
                 capture_output=True, text=True, check=True,
             )
-            self.assertTrue(st1.stdout.strip().startswith("running (pid "))
+            self.assertTrue(st1.stdout.splitlines()[0].startswith("running (pid "))
         finally:
             stop = subprocess.run(
                 [sys.executable, str(CLAUDE_WATCHER_BIN), "stop", "--board", str(self.board)],
@@ -481,7 +635,7 @@ class ClaudeCodeWatcherTest(_BoardFixtureMixin, unittest.TestCase):
             [sys.executable, str(CLAUDE_WATCHER_BIN), "status", "--board", str(self.board)],
             capture_output=True, text=True, check=True,
         )
-        self.assertEqual(st2.stdout.strip(), "stopped")
+        self.assertEqual(st2.stdout.splitlines()[0], "stopped")
 
 
 class CodexWatcherTest(_BoardFixtureMixin, unittest.TestCase):

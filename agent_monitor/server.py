@@ -14,7 +14,7 @@ import sys
 import time
 import urllib.parse
 
-from . import health, profile, state
+from . import health, profile, state, watcher_ctl
 
 STATIC_ASSETS = frozenset({
     "index.html",
@@ -48,6 +48,8 @@ SECRET_NAME_PATTERNS = (
 
 def ensure_links():
     """Expose briefs and worktrees inside the served tree."""
+    watcher_ctl.ensure_repo_links(state.ROOT)
+
     def link(name, src):
         link_path = state.ROOT / name
         try:
@@ -300,6 +302,7 @@ def cmd_stop(_a):
         print("stopped board server")
     else:
         print("no tracked board server running")
+    print(watcher_ctl.watcher_summary(state.ROOT))
 
 
 def cmd_httpd(a):
@@ -393,16 +396,23 @@ def _ensure_server(restart=False, exclude_batch=None):
 
 
 def cmd_serve(a):
-    restart = "--restart" in a
-    rest = [x for x in a if x != "--restart"]
+    rest, opted_out = watcher_ctl.split_no_watcher(a)
+    restart = "--restart" in rest
+    rest = [x for x in rest if x != "--restart"]
     batch = rest[0] if rest and not rest[0].startswith("-") else state.current_batch()
     port = _ensure_server(restart=restart, exclude_batch=batch)
+    if not watcher_ctl.disabled(opted_out=opted_out):
+        watcher_ctl.ensure_watcher(state.ROOT)
     print(f"http://127.0.0.1:{port}/?batch={batch}")
 
 
 def cmd_monitor(a):
-    restart = "--restart" in a
+    rest, opted_out = watcher_ctl.split_no_watcher(a)
+    restart = "--restart" in rest
+    rest = [x for x in rest if x != "--restart"]
     state.lock()
     state.rebuild_index()
     port = _ensure_server(restart=restart)
+    if not watcher_ctl.disabled(opted_out=opted_out):
+        watcher_ctl.ensure_watcher(state.ROOT)
     print(f"http://127.0.0.1:{port}/")

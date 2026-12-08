@@ -592,6 +592,11 @@ def pid_file(state_dir, pid_name):
     return state_dir / pid_name
 
 
+def drift_path(state_dir, pid_name):
+    """`<state>/.opencode-watcher.pid` -> `<state>/.opencode-watcher.drift.json`."""
+    return pathlib.Path(state_dir) / pathlib.Path(pid_name).with_suffix(".drift.json").name
+
+
 def is_adapter_pid(pid, script_marker, subcommand="run"):
     proc_cmd = pathlib.Path(f"/proc/{pid}/cmdline")
     if proc_cmd.exists():
@@ -683,6 +688,23 @@ def _write_stamp(path, value):
         path.write_text(str(value))
     except OSError:
         pass
+
+
+def _drift_doc_int(doc, key):
+    try:
+        return max(0, int(doc.get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _drift_status_line(doc, now_ms):
+    first = _fmt_stamp_age(_drift_doc_int(doc, "first_seen_ms"), now_ms)
+    last = _fmt_stamp_age(_drift_doc_int(doc, "last_seen_ms"), now_ms)
+    line = (f"drift: {doc.get('kind') or 'unknown'}: {doc.get('detail') or ''} · "
+            f"{_drift_doc_int(doc, 'count')}x · first {first} · last {last}")
+    if _drift_doc_int(doc, "last_ok_ms") > _drift_doc_int(doc, "last_seen_ms"):
+        line += f" · recovered {_fmt_stamp_age(_drift_doc_int(doc, 'last_ok_ms'), now_ms)}"
+    return line
 
 
 def _per_dir_count(result, state_dir):
@@ -804,6 +826,14 @@ def status_daemon(state_dir, pid_name, script_marker, subcommand="run"):
         print(f"live: {count_live_batches(entry)} batches · targets: {targets} sessions")
         print(f"last poll: {_fmt_stamp_age(poll, now_ms)} · "
               f"last effective: {_fmt_stamp_age(effective, now_ms)}")
+        try:
+            drift_doc = json.loads(drift_path(entry, pid_name).read_text())
+            if not isinstance(drift_doc, dict):
+                raise ValueError
+        except (OSError, ValueError):
+            print("drift: none")
+        else:
+            print(_drift_status_line(drift_doc, now_ms))
 
 
 def dispatch_watcher_cli(argv, *, doc, prog, pid_name, script_path, script_marker,

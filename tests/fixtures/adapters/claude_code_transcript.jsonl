@@ -1,0 +1,4 @@
+{"type":"assistant","timestamp":"2026-12-08T10:00:01Z","message":{"id":"msg_fixture_1","content":[{"type":"text","text":"Working on the fixture turn."}],"usage":{"input_tokens":2000,"cache_creation_input_tokens":500,"cache_read_input_tokens":10000,"output_tokens":120}}}
+{"type":"assistant","timestamp":"2026-12-08T10:00:02Z","message":{"id":"msg_fixture_2","content":[{"type":"tool_use","id":"tu_fixture_1","name":"Read","input":{"file_path":"src/parser.py"}}],"usage":{"input_tokens":1500,"cache_read_input_tokens":12000,"output_tokens":80}}}
+{"type":"user","timestamp":"2026-12-08T10:00:03Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu_fixture_1","is_error":false}]}}
+{"type":"result","timestamp":"2026-12-08T10:00:04Z","subtype":"success","is_error":false}

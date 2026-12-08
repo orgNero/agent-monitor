@@ -23,6 +23,7 @@ if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 
 import _common  # noqa: E402
+import drift  # noqa: E402
 from _common import (  # noqa: E402
     classify_tool,
     collect_targets,
@@ -154,6 +155,7 @@ def parse_rollout(path):
     total_usage = None
     step_pairs = []
     last_token_sig = None
+    records = {"total": 0, "recognized": 0}
 
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -167,6 +169,7 @@ def parse_rollout(path):
                     continue
                 if not isinstance(entry, dict):
                     continue
+                records["total"] += 1
 
                 ts_ms = parse_timestamp_ms(entry.get("timestamp"), updated_ms)
                 updated_ms = max(updated_ms, ts_ms)
@@ -176,6 +179,7 @@ def parse_rollout(path):
                     payload = {}
 
                 if etype == "response_item":
+                    records["recognized"] += 1
                     ptype = (payload.get("type") or "").lower()
                     if ptype in ("function_call", "custom_tool_call"):
                         tname = payload.get("name") or ""
@@ -209,6 +213,7 @@ def parse_rollout(path):
                         is_running = False
 
                 elif etype == "event_msg":
+                    records["recognized"] += 1
                     ptype = (payload.get("type") or "").lower()
                     if ptype == "token_count":
                         info = payload.get("info")
@@ -235,6 +240,9 @@ def parse_rollout(path):
                     elif ptype == "error":
                         activity = "session error"
                         is_running = False
+
+                elif etype == "session_meta":
+                    records["recognized"] += 1
     except OSError:
         return None
 
@@ -244,6 +252,7 @@ def parse_rollout(path):
         "updated_ms": updated_ms,
         "usage": total_usage or (0, 0, 0, 0),
         "metrics": compute_step_metrics(step_pairs),
+        "records": records,
     }
 
 
@@ -286,6 +295,27 @@ def poll_once(board_bin, state_dir, sessions_dir, cache, usage_cache=None, file_
         snap = _load_snapshot(sessions_dir, sid, path_cache, file_cache)
         if snap is not None:
             snaps[sid] = snap
+
+    reporter = drift.for_state(state_dir, PID_NAME, PROG)
+    reported = False
+    if not sessions_dir.is_dir():
+        reporter.report("source-missing", f"store not found: {sessions_dir}")
+        reported = True
+    for sid in all_sids:
+        snap = snaps.get(sid)
+        if snap is None:
+            message = reporter.note_missing(sid)
+            if message:
+                reporter.report("transcript-missing", message)
+                reported = True
+            continue
+        reporter.note_found(sid)
+        problem = drift.transcript_drift(snap)
+        if problem:
+            reporter.report("transcript-shape", problem)
+            reported = True
+    if not reported:
+        reporter.ok()
 
     now_mono = time.monotonic()
     sent = 0

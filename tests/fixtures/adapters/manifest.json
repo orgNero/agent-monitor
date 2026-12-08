@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "adapters": {
+    "opencode": {
+      "fixture": "opencode_schema.json",
+      "kind": "sqlite-schema",
+      "harness_version": "opencode 2.4.6",
+      "captured": "2026-12-08",
+      "tier": "dogfooded"
+    },
+    "antigravity": {
+      "fixture": "antigravity_transcript.jsonl",
+      "kind": "jsonl-transcript",
+      "harness_version": "antigravity (format captured 2026-12-08)",
+      "captured": "2026-12-08",
+      "tier": "dogfooded"
+    },
+    "claude_code": {
+      "fixture": "claude_code_transcript.jsonl",
+      "kind": "jsonl-transcript",
+      "harness_version": "unknown (store absent on maintainer machine)",
+      "captured": "2026-12-08",
+      "tier": "best-effort"
+    },
+    "codex": {
+      "fixture": "codex_rollout.jsonl",
+      "kind": "jsonl-transcript",
+      "harness_version": "unknown (store absent on maintainer machine)",
+      "captured": "2026-12-08",
+      "tier": "best-effort"
+    }
+  }
+}

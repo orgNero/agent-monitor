@@ -262,7 +262,20 @@ running (pid 4242)
 board: <workspace>
 live: 2 batches · targets: 5 sessions
 last poll: 4s ago · last effective: 4s ago
+drift: none
 ```
+
+**Support tiers.** Drift is loud, not silent: a harness format change makes the watcher print one `drift:` line on stderr (10 min cooldown per distinct problem) and persist `<state>/.<adapter>.drift.json`, which `status` prints in place of `drift: none`. Treat a drift warning as "refresh the fixture snapshot and bump `captured` / `harness_version` in `tests/fixtures/adapters/manifest.json`". Hooks are preferred wherever a harness ships stable lifecycle hooks (the payload contract is ours); on-disk watchers are the zero-config, zero-token fallback. Tier is the maintenance contract, and this table mirrors `manifest.json`:
+
+<!-- adapter-tier-matrix:start -->
+| Adapter | Tier | Tested upstream format |
+| --- | --- | --- |
+| `adapters/hook_adapter.py` | **Preferred** (contract is ours: board pulse/usage JSON) | harness-neutral; payload schema is ours |
+| `adapters/opencode_watcher.py` | Dogfooded daily | `opencode 2.4.6` · schema captured 2026-12-08 |
+| `adapters/antigravity_watcher.py` | Dogfooded daily | transcript format captured 2026-12-08 |
+| `adapters/claude_code_watcher.py` | Best-effort (unverified) | format captured 2026-12-08 from fixtures; store absent on maintainer machine |
+| `adapters/codex_watcher.py` | Best-effort (unverified) | format captured 2026-12-08 from fixtures; store absent on maintainer machine |
+<!-- adapter-tier-matrix:end -->
 
 - **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
   ```bash

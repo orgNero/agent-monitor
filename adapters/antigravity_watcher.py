@@ -24,6 +24,7 @@ if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 
 import _common  # noqa: E402
+import drift  # noqa: E402
 from _common import (  # noqa: E402
     classify_tool,
     collect_targets,
@@ -112,6 +113,7 @@ def parse_transcript(path):
     last_tool = None
     usage_by_step = {}
     step_order = []
+    records = {"total": 0, "recognized": 0}
 
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -125,6 +127,7 @@ def parse_transcript(path):
                     continue
                 if not isinstance(entry, dict):
                     continue
+                records["total"] += 1
 
                 ts_ms = parse_timestamp_ms(
                     entry.get("created_at") or entry.get("timestamp"), updated_ms
@@ -134,6 +137,7 @@ def parse_transcript(path):
                 status = (entry.get("status") or "").upper()
 
                 if etype == "PLANNER_RESPONSE":
+                    records["recognized"] += 1
                     u_tup = extract_usage_tokens(entry)
                     if u_tup is not None:
                         skey = entry.get("step_index")
@@ -172,6 +176,7 @@ def parse_transcript(path):
                         is_running = status == "RUNNING"
 
                 elif etype == "GENERIC":
+                    records["recognized"] += 1
                     if status == "RUNNING":
                         is_running = True
                     elif status in ("ERROR", "FAILED"):
@@ -185,6 +190,7 @@ def parse_transcript(path):
                         is_running = False
 
                 elif etype == "USER_INPUT":
+                    records["recognized"] += 1
                     last_tool = None
                     if activity == "finished turn (awaiting lead)":
                         activity = "working"
@@ -208,6 +214,7 @@ def parse_transcript(path):
         "updated_ms": updated_ms,
         "usage": (tot_in, tot_out, tot_cache, tot_reas),
         "metrics": compute_step_metrics(step_pairs),
+        "records": records,
     }
 
 
@@ -250,6 +257,27 @@ def poll_once(board_bin, state_dir, brain_dir, cache, usage_cache=None, file_cac
         snap = _load_snapshot(brain_dir, sid, path_cache, file_cache)
         if snap is not None:
             snaps[sid] = snap
+
+    reporter = drift.for_state(state_dir, PID_NAME, PROG)
+    reported = False
+    if not brain_dir.is_dir():
+        reporter.report("source-missing", f"store not found: {brain_dir}")
+        reported = True
+    for sid in all_sids:
+        snap = snaps.get(sid)
+        if snap is None:
+            message = reporter.note_missing(sid)
+            if message:
+                reporter.report("transcript-missing", message)
+                reported = True
+            continue
+        reporter.note_found(sid)
+        problem = drift.transcript_drift(snap)
+        if problem:
+            reporter.report("transcript-shape", problem)
+            reported = True
+    if not reported:
+        reporter.ok()
 
     now_mono = time.monotonic()
     sent = 0

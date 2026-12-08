@@ -26,6 +26,7 @@ if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 
 import _common  # noqa: E402
+import drift  # noqa: E402
 from _common import (  # noqa: E402
     BLOCKED_DIRS,
     CACHE_DROP_RATIO,
@@ -52,6 +53,15 @@ PID_NAME = ".opencode-watcher.pid"
 SCRIPT_MARKER = "opencode_watcher"
 DEFAULT_DB = pathlib.Path.home() / ".local/share/opencode/opencode.db"
 RELAUNCH_GRACE_MS = 60_000
+REQUIRED_TABLES = {
+    "session_v2": (
+        "id", "parent_id", "agent", "time_busy", "time_idle", "idle_outcome",
+        "time_updated", "tokens_input", "tokens_output", "tokens_reasoning",
+        "tokens_cache_read", "model",
+    ),
+    "session_part": ("session_id", "ordinal", "type", "time_updated", "data"),
+    "session_message": ("session_id", "type", "seq", "data"),
+}
 
 
 def die(msg):
@@ -144,6 +154,11 @@ def session_model(row):
                 return str(mid)
         return None
     return raw
+
+
+def check_schema(db_path):
+    """Return a drift detail when the documented read-subset is missing, else None."""
+    return drift.schema_drift_detail(db_path, REQUIRED_TABLES)
 
 
 def query_sessions(db_path, session_ids, part_sids=None):
@@ -288,9 +303,22 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
 
     pulse_sids = {sid for _, _, sid, _ in pulse_targets}
     all_sids = sorted(pulse_sids | {sid for _, _, sid in usage_targets})
+    reporter = drift.for_state(state_dir, PID_NAME, PROG)
+    reported = False
+    if not db_path.is_file():
+        reporter.report("source-missing", f"database not found: {db_path}")
+        reported = True
+    else:
+        problem = check_schema(db_path)
+        if problem:
+            reporter.report("sqlite-schema", problem)
+            reported = True
     try:
         snap = query_sessions(db_path, all_sids, part_sids=pulse_sids)
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if drift.is_transient_sqlite_error(exc) or reported:
+            return 0
+        reporter.report("sqlite-schema", f"query failed: {exc}")
         return 0
 
     now_mono = time.monotonic()
@@ -381,6 +409,8 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
     for stale_ukey in list(usage_cache.keys()):
         if stale_ukey not in active_usage_keys:
             del usage_cache[stale_ukey]
+    if not reported:
+        reporter.ok()
     return sent
 
 

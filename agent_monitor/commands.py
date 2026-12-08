@@ -1,12 +1,11 @@
-"""CLI subcommands: init, register, agent, project, use, index, gc, check, and show."""
+"""CLI subcommands: init, register, agent, project, use, index, and gc."""
 import gzip
 import json
 import os
 import shutil
-import sys
 import time
 
-from . import alerts, profile, state, telemetry, watcher_ctl
+from . import modes, profile, state, telemetry, watcher_ctl
 
 INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost"})
 INIT_USAGE = ('[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
@@ -114,7 +113,7 @@ def cmd_init(a):
     new_items = sorted({iid for l in lanes for iid in state.extract_item_ids(l["items"])})
     state._check_and_warn_overlaps(batch, new_items, repos.keys(), allow_overlap=opts["allow_overlap"])
 
-    p.parent.mkdir(parents=True, exist_ok=True)
+    modes.ensure_dir(p.parent)
     doc = {
         "batch": batch, "kind": kind, "title": opts["title"],
         "repo": opts["repo"], "base": opts["base"], "repos": repos,
@@ -126,10 +125,19 @@ def cmd_init(a):
     state.bind(batch)
     # save() already refreshed the row; rebind so its lead_sessions reflects bindings()
     state.rebuild_index()
-    watcher_ctl.finish_init(batch, len(lanes), kind)
+    plan = {
+        "batch": batch, "kind": kind, "title": opts["title"], "repo": opts["repo"],
+        "base": opts["base"], "repos": repos, "items": new_items,
+        "lanes": [{"id": l["id"], "items": l["items"], "state": l["state"]} for l in lanes],
+    }
+    if modes.dry():
+        # preview only: report the plan, skip the watcher/repo-link writes
+        modes.finish("init", f"board {batch}: {len(lanes)} lanes ({kind})", plan)
+    else:
+        watcher_ctl.finish_init(batch, len(lanes), kind)
 
 
-def _register_single_lane(kind, opts):
+def _register_single_lane(kind, opts, command):
     state.lock()
     batch = opts.get("id") or opts.get("batch") or state._next_batch_id(kind)
     p = state.status_path(batch)
@@ -173,7 +181,7 @@ def _register_single_lane(kind, opts):
     if init_changes:
         lane["history"][0]["changes"] = init_changes
 
-    p.parent.mkdir(parents=True, exist_ok=True)
+    modes.ensure_dir(p.parent)
     doc = {
         "batch": batch, "kind": kind, "title": title,
         "repo": opts.get("repo", ""), "base": opts.get("base", ""), "repos": repos,
@@ -185,7 +193,10 @@ def _register_single_lane(kind, opts):
     state.bind(batch)
     # save() already refreshed the row; rebind so its lead_sessions reflects bindings()
     state.rebuild_index()
-    print(f"board {batch}: A={lane_state} ({kind})")
+    plan = {"batch": batch, "kind": kind,
+            "lane": {"id": lane["id"], "items": lane["items"], "state": lane["state"],
+                     "repo": lane.get("repo", ""), "session": lane.get("session", "")}}
+    modes.finish(command, f"board {batch}: A={lane_state} ({kind})", plan)
 
 
 def cmd_register(a):
@@ -197,7 +208,7 @@ def cmd_register(a):
     kind = state.KINDS.get((opts.get("kind") or "ship").lower())
     if kind is None:
         state.die(f"unknown --kind {opts.get('kind')!r}; use team, ship, or agent")
-    _register_single_lane(kind, opts)
+    _register_single_lane(kind, opts, "register")
 
 
 def cmd_agent(a):
@@ -211,7 +222,7 @@ def cmd_agent(a):
             boolean_flags=("allow_overlap",),
             defaults={"allow_overlap": False},
         )
-        _register_single_lane("agent", opts)
+        _register_single_lane("agent", opts, "agent start")
         return
 
     if sub not in ("update", "done", "fail"):
@@ -290,6 +301,7 @@ def cmd_agent(a):
         k: lane.get(k, "") for k in state.TRACKED_FIELDS
         if k != "state" and lane.get(k, "") != prev.get(k, "")
     }
+    ev = {}
     if state_changed or diff:
         ev = {"at": now, "t": ts_str, "state": lane["state"]}
         if state_changed and prev["state"]:
@@ -300,7 +312,10 @@ def cmd_agent(a):
 
     state.save(p, d)
     suffix = " (done)" if d.get("done") else ""
-    print(f"{batch} {lane['id']}={lane['state']}{suffix}")
+    modes.finish(
+        f"agent {sub}", f"{batch} {lane['id']}={lane['state']}{suffix}",
+        {"batch": batch, "lane": lane["id"], "event": ev},
+    )
 
 
 def cmd_project(a):
@@ -349,18 +364,18 @@ def cmd_use(a):
                 )
     state.bind(batch, update_current=not bool(sid))
     state.rebuild_index()
-    print(f"bound to {batch}")
+    modes.finish("use", f"bound to {batch}", {"batch": batch})
 
 
 def cmd_index(_a):
     state.lock()
     payload = state.rebuild_index()
-    print(f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}")
+    modes.finish("index", f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}",
+                 {"batches": len(payload["batches"])})
 
 
 def cmd_gc(a):
-    opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, boolean_flags=("dry_run",),
-                        defaults={"older_than": "7", "dry_run": False})
+    opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, defaults={"older_than": "7"})
     try: days = float(opts["older_than"])
     except ValueError: days = 0
     if not days > 0: state.die(f"--older-than must be positive days, got {opts['older_than']!r}")
@@ -370,12 +385,30 @@ def cmd_gc(a):
     cands = sorted((name, doc) for name, doc in state.iter_batches()
                    if doc.get("done") and name not in owned and not state.is_live_batch(doc, now_ms)
                    and now_ms - (doc.get("ts") or 0) > days * 86400 * 1000)
-    if opts["dry_run"]:
+    if modes.dry():
+        sess = state.bindings()
+        cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
+        if modes.json_mode():
+            for name, _doc in cands:
+                modes.suppress(state.ROOT / "archive" / f"{name}.json.gz")
+            plan = {
+                "count": len(cands),
+                "prune_sessions": sorted(sid for sid, b in sess.items() if b in dict(cands)),
+                "clear_current": cur if cur in dict(cands) else "",
+                "candidates": [
+                    {"batch": name,
+                     "age_days": round((now_ms - (doc.get("ts") or 0)) / 86400000, 1),
+                     "sessions": sorted(sid for sid, b in sess.items() if b == name),
+                     "clears_current": name == cur}
+                    for name, doc in cands
+                ],
+            }
+            modes.finish("gc", "", plan)
+            return
         for name, doc in cands:
             print(f"would archive {name} (done, {(now_ms - (doc.get('ts') or 0)) / 86400000:.1f}d)")
-        drop = sorted(sid for sid, b in state.bindings().items() if b in dict(cands))
+        drop = sorted(sid for sid, b in sess.items() if b in dict(cands))
         if drop: print(f"would prune session bindings: {', '.join(drop)}")
-        cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
         if cur in dict(cands): print(f"would clear current ({cur})")
         print(f"{len(cands)} batch(es) would be archived; nothing written")
         return
@@ -395,106 +428,4 @@ def cmd_gc(a):
     if cur in archived:
         state.CUR.unlink()
     state.rebuild_index()
-    print(f"archived {len(archived)} batch(es) -> {adir}" if archived else "nothing to archive")
-
-
-def cmd_check(a):
-    items_arg = ""
-    repos_arg = ""
-    exclude = ""
-    i = 0
-    while i < len(a):
-        if a[i] == "--items" and i + 1 < len(a):
-            items_arg = a[i + 1]
-            i += 2
-        elif a[i] == "--repo" and i + 1 < len(a):
-            repos_arg = a[i + 1]
-            i += 2
-        elif a[i] == "--exclude" and i + 1 < len(a):
-            exclude = a[i + 1]
-            i += 2
-        else:
-            state.die(f"bad check argument {a[i]!r}; use [--items \"...\"] [--repo r1,r2] [--exclude <batch>]")
-
-    now_ms = int(time.time() * 1000)
-    open_live = []
-    open_stale = []
-    for bid, doc in state.iter_batches(exclude=exclude):
-        if doc.get("done"):
-            continue
-        repos = state._effective_repos(doc)
-        kind = doc.get("kind") or "team"
-        rdesc = ", ".join(f"{r}@{b}" if b else r for r, b in repos.items()) or "—"
-        claimed = sorted(state.batch_item_map(doc).keys())
-        line = f"  [{kind}] {bid}  repos=[{rdesc}]  items=[{', '.join(claimed) or 'none'}]  updated={doc.get('updated', '?')}"
-        if state.is_live_batch(doc, now_ms):
-            open_live.append(line)
-        else:
-            open_stale.append(line)
-
-    if open_live:
-        print(f"ACTIVE BATCHES ({len(open_live)}):")
-        for line in open_live:
-            print(line)
-    else:
-        print("ACTIVE BATCHES (0)")
-    if open_stale:
-        print(f"STALE OPEN BATCHES ({len(open_stale)}, >{state.STALE_MS // 3600000}h):")
-        for line in open_stale:
-            print(line)
-
-    want_items = state.extract_item_ids(items_arg) if items_arg else []
-    want_repos = [r.strip() for r in repos_arg.split(",") if r.strip()] if repos_arg else []
-    live_items, stale_items, live_repos = state.check_overlaps(want_items, want_repos, exclude=exclude)
-    if stale_items:
-        print(f"STALE-OVERLAP: {state._format_item_hits(stale_items)}")
-    if live_repos:
-        rdesc = "; ".join(
-            f"{bid} ({', '.join(f'{r}@{b}' if b else r for r, b in rpairs)})"
-            for bid, rpairs in live_repos
-        )
-        print(f"REPO-OVERLAP: {rdesc}")
-    if live_items:
-        print(f"CONFLICT: {state._format_item_hits(live_items)}")
-        sys.exit(1)
-    print("CHECK: OK")
-    alerts.print_active(now_ms)
-
-
-def cmd_show(a, batch):
-    _p, d = state.load(batch)
-    repos = state._effective_repos(d)
-    multi = len(repos) > 1 or any(l.get("repo") for l in d["lanes"])
-    if "--md" in a:
-        if multi:
-            print("| # | Repo | Items | State | Brief | Branch | Evidence | Note |")
-            print("|---|---|---|---|---|---|---|---|")
-            for l in d["lanes"]:
-                print(
-                    f"| {l['id']} | {l.get('repo') or '—'} | {l['items']} | "
-                    f"{state.LABELS.get(l['state'], l['state'])} | "
-                    f"{l['brief'] or '—'} | {l['branch'] or '—'} | {l['evidence'] or '—'} | "
-                    f"{l['note'] or '—'} |"
-                )
-            return
-        print("| # | Items | State | Brief | Branch | Evidence | Note |")
-        print("|---|---|---|---|---|---|---|")
-        for l in d["lanes"]:
-            print(
-                f"| {l['id']} | {l['items']} | {state.LABELS.get(l['state'], l['state'])} | "
-                f"{l['brief'] or '—'} | {l['branch'] or '—'} | {l['evidence'] or '—'} | "
-                f"{l['note'] or '—'} |"
-            )
-        return
-    if len(repos) > 1:
-        hdr = " | ".join(f"{r} @ {b}" if b else r for r, b in repos.items())
-    else:
-        hdr = f"{d.get('repo','')} @ {d.get('base','')}"
-    print(f"{d['batch']} {hdr} updated {d.get('updated','')}")
-    for l in d["lanes"]:
-        age = state.age_of(l, d)
-        rtag = f"[{l['repo']}] " if (multi and l.get("repo")) else ""
-        print(f"  {l['id']:<4} {l['state']} {age:>4}  {rtag}{l['items']:<28} {l['evidence']} {l['note']}")
-    for x in d.get("decisions", []):
-        print(f"  [{x['t']}] {x.get('lane','')}: {x['text']}")
-    for line in telemetry.budget_lines(d): print(line)
+    modes.finish("gc", f"archived {len(archived)} batch(es) -> {adir}" if archived else "nothing to archive")

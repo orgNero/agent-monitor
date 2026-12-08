@@ -1886,6 +1886,149 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["reason"], "stuck")
 
+    # ---- EX-IDEA-019: --json read surface + --dry-run previews ----
+
+    def _init_json_batch(self, batch="20261208-1929", sid="ses_lead"):
+        self.run_board(
+            "init", "--batch", batch, "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=EX-IDEA-019; B=EX-IDEA-020", sid=sid,
+        )
+
+    def test_show_json_is_single_parseable_object(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "show")
+        self.assertEqual(data["batch"], "20261208-1929")
+        self.assertEqual(data["lanes"][0]["id"], "A")
+        self.assertEqual(data["stats"]["lanes"], 2)
+        self.assertEqual(data["stats"]["states"], {"q": 2})
+        self.assertEqual(data["stats"]["items"], ["EX-IDEA-019", "EX-IDEA-020"])
+        self.assertEqual(data["stats"]["repos"], 1)
+
+    def test_show_json_flag_conflicts(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--md", "--json", expect=2)
+        self.assertIn("mutually exclusive", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("show", "--jsn", expect=2)
+        self.assertIn("unknown show flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+        # Default prose output stays unchanged
+        self.assertIn("20261208-1929", self.run_board("show", expect=0).stdout)
+        self.assertTrue(
+            self.run_board("show", "--md", expect=0).stdout.startswith("| # | Items | State |")
+        )
+
+    def test_check_json_conflict_exits_1(self):
+        self.run_board(
+            "init", "--batch", "b-live", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", sid="ses_one",
+        )
+        self.run_board(
+            "init", "--batch", "b-live-2", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", "--allow-overlap", sid="ses_two",
+        )
+        r = self.run_board("check", "--json", "--items", "BUG-501", expect=1)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], False)
+        self.assertEqual(
+            sorted(entry["batch"] for entry in data["conflicts"]["items"]),
+            ["b-live", "b-live-2"],
+        )
+        self.assertEqual(data["conflicts"]["items"][0]["hits"][0]["item"], "BUG-501")
+        self.assertEqual(len(data["active"]), 2)
+        self.assertIsInstance(data["alerts"], list)
+        # Non-overlapping request is clean and exits 0
+        r = self.run_board("check", "--json", "--items", "BUG-999", expect=0)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], True)
+        self.assertEqual(data["conflicts"]["items"], [])
+
+    def test_init_dry_run_writes_nothing(self):
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "dry-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-601", "--dry-run", sid="ses_dry", expect=0,
+        )
+        self.assertIn("dry-run:", r.stdout)
+        self.assertIn("would write:", r.stdout)
+        self.assertIn("dry-run: nothing written", r.stdout)
+        self.assertFalse((self.state / "dry-batch").exists())
+        self.assertFalse((self.state / ".lock").exists())
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_previews_without_writing(self):
+        self._init_json_batch()
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        before = self._gc_snapshot()
+        status_path = self.state / "20261208-1929" / "status.json"
+        status_before = status_path.read_bytes()
+        self.run_board("agent", "update", "--batch", "20261208-1929", "--note", "n",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("pulse", "--batch", "20261208-1929", "step", "--dry-run", sid="ses_impl")
+        self.run_board("usage", "--batch", "20261208-1929", "--in", "1", "--out", "1",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("A=d", "--dry-run", sid="ses_lead")
+        self.assertEqual(self._gc_snapshot(), before)
+        self.assertEqual(status_path.read_bytes(), status_before)
+
+    def test_mutation_json_requires_dry_run(self):
+        r = self.run_board(
+            "init", "--batch", "json-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-701", "--json", expect=2,
+        )
+        self.assertIn("requires --dry-run", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse((self.state / "json-batch").exists())
+
+    def test_json_dry_run_combination(self):
+        r = self.run_board(
+            "init", "--batch", "json-dry", "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=BUG-801; B=BUG-802", "--dry-run", "--json", expect=0,
+        )
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertIs(data["dry_run"], True)
+        self.assertIs(data["applied"], False)
+        self.assertIn("status.json:json-dry", data["writes"])
+        self.assertEqual([lane["id"] for lane in data["plan"]["lanes"]], ["A", "B"])
+        self.assertEqual(data["plan"]["items"], ["BUG-801", "BUG-802"])
+        self.assertFalse((self.state / "json-dry").exists())
+
+    def test_gc_dry_run_json(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--older-than", "7", "--dry-run", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["command"], "gc")
+        self.assertIs(data["dry_run"], True)
+        self.assertEqual(data["plan"]["count"], 1)
+        self.assertEqual(data["plan"]["candidates"][0]["batch"], "20261201-1200")
+        self.assertIn("archive/20261201-1200.json.gz", data["writes"])
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_keeps_validation_errors(self):
+        self._init_json_batch()
+        self.run_board("agent", "update", "--state", "r", sid="ses_lead")
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "overlap", "--repo", "demo-repo",
+            "--lanes", "A=EX-IDEA-019", "--dry-run", expect=2,
+        )
+        self.assertIn("item overlap", r.stderr)
+        self.assertFalse((self.state / "overlap").exists())
+        r = self.run_board("retry", "A", "--dry-run", sid="ses_lead", expect=2)
+        self.assertIn("only failed", r.stderr)
+        self.assertEqual(self._gc_snapshot(), before)
+
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_monitor"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]
@@ -2491,6 +2634,176 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(payload["counts"], {"error": 1, "warning": 1})
         by_sev = {f["severity"]: f["check"] for f in payload["findings"]}
         self.assertEqual(by_sev, {"error": "malformed-status", "warning": "orphan-batch"})
+
+
+    # ---- EX-IDEA-016: board digest ----
+
+    def _digest_fixture(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019; B=EX-IDEA-020",
+            sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        self.run_board("--decision", "use modes.extract", "--lane", "A", sid="ses_lead")
+        self.run_board("pulse", "--batch", "20261208-1929", "--lane", "A", "step one",
+                       sid="ses_impl")
+
+    def test_digest_standup_shape(self):
+        self._digest_fixture()
+        out = self.run_board("digest", "--since", "1h", sid="ses_lead").stdout
+        self.assertTrue(out.startswith("# Standup "), out)
+        self.assertIn("## 20261208-1929 | team |", out)
+        self.assertIn("- **A** EX-IDEA-019 | implementing ", out)
+        self.assertIn("- **B** EX-IDEA-020 | queued ", out)
+        self.assertIn("q -> r", out)
+        self.assertIn("decision: use modes.extract", out)
+        self.assertIn("pulse x1 (", out)
+        self.assertIn("- decision [", out)
+
+    def test_digest_json_contract(self):
+        self._digest_fixture()
+        r = self.run_board("digest", "--json", "--since", "1h", sid="ses_lead")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "digest")
+        self.assertEqual(data["format"], "standup")
+        self.assertIsInstance(data["now"], int)
+        self.assertIsInstance(data["since"], int)
+        self.assertIsInstance(data["until"], int)
+        self.assertEqual(data["since_arg"], "1h")
+        self.assertEqual(data["batch_filter"], "")
+        for key in ("batches", "lanes", "events", "decisions", "notes", "tokens"):
+            self.assertIn(key, data["counts"])
+        batch = data["batches"][0]
+        self.assertEqual(batch["batch"], "20261208-1929")
+        self.assertEqual([lane["id"] for lane in batch["lanes"]], ["A", "B"])
+        events = batch["lanes"][0]["events"]
+        ats = [event["at"] for event in events]
+        self.assertEqual(ats, sorted(ats, reverse=True))
+        pulse = [event for event in events if event["kind"] == "pulse"][0]
+        self.assertEqual(pulse["count"], 1)
+        self.assertIn("first_at", pulse)
+        self.assertIsNone(pulse["duration_ms"])
+        self.assertIsInstance(batch["decisions"][0]["at"], int)
+        self.assertEqual(batch["decisions"][0]["text"], "use modes.extract")
+
+    def test_digest_retro_shape(self):
+        empty = self.run_board("digest", "--since", "1h").stdout
+        self.assertIn("_No activity in this window._", empty)
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        out = self.run_board("digest", "--format", "retro", "--since", "7d").stdout
+        self.assertTrue(out.startswith("# Retro "), out)
+        for section in ("## Summary", "## Shipped", "## Failed", "## Decisions",
+                        "## Still open", "## Notes"):
+            self.assertIn(section, out)
+        self.assertIn("## Shipped\n- none", out)
+        self.assertIn("## Failed\n- none", out)
+        self.assertIn("## Decisions\n- none", out)
+        self.assertIn("## Notes\n- none", out)
+        self.assertIn("20261208-1929", out)
+
+    def test_digest_is_read_only(self):
+        self._digest_fixture()
+        lock = self.state / ".lock"
+        if lock.exists():
+            lock.unlink()
+        before = self._gc_snapshot()
+        tracked = ["batches.json", "20261208-1929/status.json", "sessions.json", "current"]
+        mtimes = {rel: (self.state / rel).stat().st_mtime_ns
+                  for rel in tracked if (self.state / rel).exists()}
+        self.run_board("digest", "--since", "1h")
+        self.run_board("digest", "--json", "--since", "1h")
+        self.run_board("digest", "--format", "retro", "--since", "7d")
+        self.assertEqual(self._gc_snapshot(), before)
+        for rel, stamp in mtimes.items():
+            self.assertEqual((self.state / rel).stat().st_mtime_ns, stamp, rel)
+        self.assertFalse(lock.exists())
+
+    def test_digest_window_filter(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        sp = self.state / "20261208-1929" / "status.json"
+        doc = json.loads(sp.read_text())
+        now = int(time.time() * 1000)
+
+        def iso(ms):
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ms / 1000))
+
+        lane = doc["lanes"][0]
+        lane["state"] = "r"
+        lane["history"] = [
+            {"at": now - 7200000, "t": iso(now - 7200000)[11:], "kind": "init", "state": "q"},
+            {"at": now - 3600000, "t": iso(now - 3600000)[11:], "from": "q", "state": "b"},
+            {"at": now - 1000, "t": iso(now - 1000)[11:], "from": "b", "state": "r"},
+        ]
+        sp.write_text(json.dumps(doc))
+
+        def event_ats(*args):
+            data = json.loads(self.run_board("digest", "--json", *args).stdout)
+            return [event["at"] for event in data["batches"][0]["lanes"][0]["events"]]
+
+        ats = event_ats("--since", iso(now - 3600000), "--until", iso(now + 60))
+        self.assertEqual(ats, [now - 1000, now - 3600000])
+        ats = event_ats("--since", "7d", "--until", iso(now - 500000))
+        self.assertEqual(ats, [now - 3600000, now - 7200000])
+        self.assertNotIn(now - 1000, ats)
+
+    def test_digest_flag_errors(self):
+        r = self.run_board("digest", "--since", "24x", expect=2)
+        self.assertIn("needs a duration", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--since", "1h", "--until", "2020-01-01", expect=2)
+        self.assertIn("--until must be after --since", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--format", "tldr", expect=2)
+        self.assertIn("unknown --format", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--nope", expect=2)
+        self.assertIn("unknown digest flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_digest_all_includes_done_batches(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        self.run_board("--done", sid="ses_lead")
+        data = json.loads(self.run_board("digest", "--json", "--since", "1h").stdout)
+        self.assertEqual(data["batches"], [])
+        data = json.loads(self.run_board("digest", "--json", "--since", "1h", "--all").stdout)
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["20261208-1929"])
+        self.assertIs(data["batches"][0]["done"], True)
+        self.assertIs(data["all"], True)
+
+    def test_digest_batch_filter(self):
+        self.run_board(
+            "init", "--batch", "b-one", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_one",
+        )
+        self.run_board(
+            "init", "--batch", "b-two", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-020", sid="ses_two",
+        )
+        data = json.loads(
+            self.run_board("--batch", "b-one", "digest", "--json", "--since", "1h").stdout
+        )
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["b-one"])
+        self.assertEqual(data["batch_filter"], "b-one")
+        data = json.loads(
+            self.run_board("digest", "--json", "--since", "1h", "--batch", "b-two").stdout
+        )
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["b-two"])
+        r = self.run_board("--batch", "nope", "digest", expect=2)
+        self.assertIn("unknown batch", r.stderr)
+        self.assertEqual(r.stdout, "")
 
 
 if __name__ == "__main__":

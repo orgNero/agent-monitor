@@ -10,6 +10,7 @@ Usage:
                      [--no-abort|--leave-conflicts]
     wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
+    wf issue new --kind <bug|drift|idea> --title "<topic>" [--repo R] [--dry-run|--json]
 
 Exit codes: 0 success, 1 runtime/gate/merge failure, 2 usage/profile/config.
 Every error prints ``wf: <message>`` on stderr.
@@ -1178,6 +1179,14 @@ def build_parser() -> argparse.ArgumentParser:
     prune.add_argument("--into", help="Branch that must contain a branch before pruning.")
     prune.add_argument("--include-review", action="store_true", help="Also prune the review branch.")
     prune.set_defaults(func=cmd_worktree_prune)
+
+    issue = sub.add_parser("issue", help="Scaffold issue notes with profile-driven IDs.")
+    issue_sub = issue.add_subparsers(dest="issue_command", required=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # `wf` symlink -> workflows/
+    import issue_new
+
+    issue_new.configure(sys.modules[__name__])
+    issue_new.add_parser(issue_sub)
 
     return ap
 

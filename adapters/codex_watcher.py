@@ -49,7 +49,7 @@ def _safe_session_id(sid):
 def _session_meta_matches(path, sid):
     """Read-only header check for a Codex rollout file's session_meta id."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for idx, raw_line in enumerate(fh):
                 if idx >= 5:
                     break
@@ -158,7 +158,7 @@ def parse_rollout(path):
     records = {"total": 0, "recognized": 0}
 
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
                 line = raw_line.strip()
                 if not line:

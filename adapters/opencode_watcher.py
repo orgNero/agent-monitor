@@ -28,18 +28,7 @@ if _ADAPTERS_DIR not in sys.path:
 import _common  # noqa: E402
 import drift  # noqa: E402
 from _common import (  # noqa: E402
-    BLOCKED_DIRS,
-    CACHE_DROP_RATIO,
-    HEARTBEAT_REFRESH_SEC,
-    RECENT_DONE_MS,
-    SHELL_PATTERNS,
-    STALE_MS,
-    TERMINAL_STATES,
-    _basename,
-    _last_state_transition_ms,
-    _load_sessions_map,
     classify_tool,
-    clean_env as _clean_env,
     collect_targets,
     compute_step_metrics,
     rekey_session,

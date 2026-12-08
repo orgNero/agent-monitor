@@ -52,7 +52,25 @@ import os
 import sys
 import time
 
-from . import check, commands, compare, digest, doctor, events, health, lane_meta, modes, profile, retry, server, show, state, stats, telemetry, verify
+from . import (
+    check,
+    commands,
+    compare,
+    digest,
+    doctor,
+    events,
+    health,
+    lane_meta,
+    modes,
+    profile,
+    retry,
+    server,
+    show,
+    state,
+    stats,
+    telemetry,
+    verify,
+)
 
 
 def main(argv=None):

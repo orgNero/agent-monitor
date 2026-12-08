@@ -35,6 +35,8 @@ PATH_CLIS = (
 if str(WORKFLOWS) not in sys.path:
     sys.path.insert(0, str(WORKFLOWS))
 
+from adapters.antigravity import PLUGIN_MANIFEST  # noqa: E402
+
 from adapters import (  # noqa: E402
     GENERATED_MARKER,
     RenderedFile,
@@ -43,7 +45,6 @@ from adapters import (  # noqa: E402
     display_target,
     get_adapter,
 )
-from adapters.antigravity import PLUGIN_MANIFEST  # noqa: E402
 
 
 def _timestamp() -> str:

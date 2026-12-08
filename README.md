@@ -542,4 +542,22 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
 ```
 
+Lint runs in its own workflow (`.github/workflows/lint.yml`) on every pull
+request: ruff (lint rules), codespell, and zizmor (GitHub Actions security
+audit). Tool versions are pinned in the workflow; configuration lives in
+`pyproject.toml` (`[tool.ruff]`) and `.github/zizmor.yml`. Run the same checks
+locally:
+
+```bash
+ruff check .
+codespell
+zizmor --offline --min-confidence high .github/workflows
+```
+
+The ruff target is Python 3.9 with `E4,E7,E9,F,I,B,UP` selected; `E741`,
+`E701`/`E702` (deliberate one-liners) and `E501` are not enforced yet. zizmor
+allows version-tag action refs (`ref-pin`); SHA pinning is tracked under
+CI-IDEA-007. Note that `agent_monitor/state.py` re-exports `LABELS`, `STATES`
+and `TERMINAL_STATES` for other modules — never let `ruff --fix` strip them.
+
 Commit messages referencing `BUG-NNN` or `EX-IDEA-NNN` point to items in the maintainer's private issue tracker rather than GitHub Issues.

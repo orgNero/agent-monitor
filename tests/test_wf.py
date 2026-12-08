@@ -19,10 +19,10 @@ BOARD = REPO_DIR / "board"
 # In-process import for unit-level helpers (the CLI itself stays subprocess-only).
 if str(REPO_DIR / "workflows") not in sys.path:
     sys.path.insert(0, str(REPO_DIR / "workflows"))
-import closeout  # noqa: E402
-import wf as wf_module  # noqa: E402
 import audit_diff  # noqa: E402
+import closeout  # noqa: E402
 import handoff  # noqa: E402
+import wf as wf_module  # noqa: E402
 
 
 def git(cwd, *args):
@@ -996,7 +996,7 @@ class CloseoutTest(WfFixture):
     def test_no_frontmatter_is_an_error(self):
         self.prepare()
         self.resolved_gates()
-        note = self.write_note("BUG-1", body="No frontmatter here.\n", frontmatter=False)
+        self.write_note("BUG-1", body="No frontmatter here.\n", frontmatter=False)
         proc = self.run_wf("closeout", "--batch", "b", expect=1)
         self.assertIn("ERROR: BUG-1 code=note-no-frontmatter", proc.stdout)
 

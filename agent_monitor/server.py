@@ -254,7 +254,7 @@ class SafeBoardHandler(http.server.SimpleHTTPRequestHandler):
         body = (
             f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title></head>"
             f"<body><h2>Index of {title}</h2><hr><ul>{''.join(items)}</ul><hr></body></html>\n"
-        ).encode("utf-8")
+        ).encode()
         self.send_response(200)
         self.send_header("Content-type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))

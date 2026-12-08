@@ -5,7 +5,6 @@ milestone classification, normalized token/cache-metric extraction, clean-env
 `board pulse` / `board usage` invocation, and a common daemon lifecycle
 (`start` / `stop` / `status` / `run [--once]`).
 """
-from datetime import datetime, timezone
 import json
 import os
 import pathlib
@@ -14,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 
 TERMINAL_STATES = frozenset({"d", "e", "x"})
 STALE_MS = 12 * 3600 * 1000  # documented fallback; batches.json "thresholds.stale_ms" wins when present

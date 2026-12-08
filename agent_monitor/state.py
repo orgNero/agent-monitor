@@ -8,7 +8,10 @@ import sys
 import time
 
 from . import events, lane_meta, modes, pricing
-from .states import LABELS, STATES, STATE_USAGE, TERMINAL_STATES, resolve
+from .states import LABELS as LABELS
+from .states import STATE_USAGE, resolve
+from .states import STATES as STATES
+from .states import TERMINAL_STATES as TERMINAL_STATES
 
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 

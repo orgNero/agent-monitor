@@ -4,13 +4,28 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.13"]
+        include:
+          - {os: ubuntu-latest, python-version: "3.9", hashseed: "0"}
+          - {os: ubuntu-latest, python-version: "3.11", hashseed: random}
+          - {os: ubuntu-latest, python-version: "3.14", hashseed: "0"}
+          - {os: macos-latest, python-version: "3.11", hashseed: "0"}
+    env:
+      PYTHONHASHSEED: ${{ matrix.hashseed }}
+    timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,9 +36,12 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Run workflow skill tests
         run: python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
+      - name: Verify CLI entrypoint
+        run: python3 -m agent_monitor check
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,9 +52,11 @@ jobs:
 
   package:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

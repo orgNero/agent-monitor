@@ -1105,7 +1105,8 @@ class AgentMonitorTest(unittest.TestCase):
         self.run_board(
             "init", "--batch", "20261203-1300", "--repo", "app", "--base", "main@aaa111",
             "--lanes", "A=BUG-10; B=BUG-11", "--kind", "team", "--title", "Flag sweep",
-            "--allow-overlap", expect=0,
+            "--priority", "p1", "--estimate", "1d", "--tags", "ui,cli", "--owner", "alice",
+            "--merge-status", "pending", "--allow-overlap", expect=0,
         )
         doc = json.loads((self.state / "20261203-1300" / "status.json").read_text())
         self.assertEqual(doc["repo"], "app")
@@ -1113,6 +1114,12 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(doc["kind"], "team")
         self.assertEqual(doc["title"], "Flag sweep")
         self.assertEqual([l["items"] for l in doc["lanes"]], ["BUG-10", "BUG-11"])
+        self.assertEqual(
+            (doc["lanes"][0]["priority"], doc["lanes"][0]["estimate"],
+             doc["lanes"][0]["tags"], doc["lanes"][0]["owner"],
+             doc["lanes"][0]["merge_status"]),
+            ("p1", "1d", ["ui", "cli"], "alice", "pending"),
+        )
 
         self.run_board(
             "init", "--batch", "20261203-1301", "--repos", "app=main@sha",
@@ -1125,7 +1132,8 @@ class AgentMonitorTest(unittest.TestCase):
             "register", "--kind", "ship", "--repo", "app", "--base", "main@bbb222",
             "--items", "BUG-20", "--title", "Ship it", "--state", "b", "--id", "ship-flags",
             "--note", "registered", "--brief", "prompts/BUG-101.md", "--branch", "team/x",
-            "--worktree", str(self.wt), "--session", "ses_lane", "--allow-overlap",
+            "--worktree", str(self.wt), "--session", "ses_lane", "--priority", "p2",
+            "--tags", "backend,api", "--merge-status", "verified", "--allow-overlap",
             sid="ses_reg", expect=0,
         )
         doc = json.loads((self.state / "ship-flags" / "status.json").read_text())
@@ -1141,11 +1149,14 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(lane["branch"], "team/x")
         self.assertEqual(lane["worktree"], str(self.wt))
         self.assertEqual(lane["session"], "ses_lane")
+        self.assertEqual(lane["priority"], "p2")
+        self.assertEqual(lane["tags"], ["backend", "api"])
+        self.assertEqual(lane["merge_status"], "verified")
 
         self.run_board(
             "agent", "start", "--id", "agent-flags", "--repo", "app", "--base", "main@ccc333",
             "--task", "agent task", "--items", "BUG-21", "--worktree", str(self.wt),
-            "--state", "r", "--allow-overlap", sid="ses_agent", expect=0,
+            "--state", "r", "--owner", "Carol", "--allow-overlap", sid="ses_agent", expect=0,
         )
         doc = json.loads((self.state / "agent-flags" / "status.json").read_text())
         lane = doc["lanes"][0]
@@ -1154,13 +1165,14 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(lane["items"], "BUG-21")
         self.assertEqual(lane["note"], "agent task")
         self.assertEqual(lane["worktree"], str(self.wt))
+        self.assertEqual(lane["owner"], "carol")
 
         self.run_board(
             "agent", "update", "--batch", "agent-flags", "--state", "v",
             "--note", "updated note", "--evidence", "cafe123", "--items", "BUG-22",
             "--repo", "app2", "--base", "dev@ddd444", "--branch", "team/y",
-            "--worktree", str(self.wt), "--title", "Agent title", "--allow-overlap",
-            sid="ses_agent", expect=0,
+            "--worktree", str(self.wt), "--title", "Agent title", "--merge-status", "merged",
+            "--allow-overlap", sid="ses_agent", expect=0,
         )
         doc = json.loads((self.state / "agent-flags" / "status.json").read_text())
         lane = doc["lanes"][0]
@@ -1172,6 +1184,7 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(lane["branch"], "team/y")
         self.assertEqual(lane["worktree"], str(self.wt))
         self.assertEqual(doc["title"], "Agent title")
+        self.assertEqual(lane["merge_status"], "merged")
         self.assertEqual(doc["repos"]["app2"], "dev@ddd444")
 
         self.run_board(
@@ -3108,6 +3121,130 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual((budget_ev["type"], budget_ev["kind"]), ("budget", "budget"))
         self.assertEqual(budget_ev["actor"], "ses_budget")
         self.assertIn("duration_ms", budget_ev)
+
+
+    def test_init_batch_wide_metadata_defaults_and_index_rollup(self):
+        self.run_board(
+            "init", "--batch", "20261208-meta-init", "--repo", "app", "--base", "main@aaa111",
+            "--lanes", "A=BUG-601; B=BUG-602", "--priority", "P1", "--estimate", "2H",
+            "--tags", "UI, cli,ui", "--owner", "Alice", "--merge-status", "VERIFIED",
+            sid="ses_lead",
+        )
+        doc = json.loads((self.state / "20261208-meta-init" / "status.json").read_text())
+        self.assertEqual(len(doc["lanes"]), 2)
+        for lane in doc["lanes"]:
+            self.assertEqual(lane["priority"], "p1")
+            self.assertEqual(lane["estimate"], "2h")
+            self.assertEqual(lane["tags"], ["ui", "cli"])
+            self.assertEqual(lane["owner"], "alice")
+            self.assertEqual(lane["merge_status"], "verified")
+        row = [r for r in json.loads((self.state / "batches.json").read_text())["batches"]
+               if r["batch"] == "20261208-meta-init"][0]
+        self.assertEqual(row["meta"], {
+            "priorities": ["p1"],
+            "tags": ["cli", "ui"],
+            "owners": ["alice"],
+            "merge_status": {"verified": 2},
+        })
+
+    def test_lane_metadata_freeform_set_and_history_changes(self):
+        self.run_board(
+            "init", "--batch", "20261208-meta-set", "--repo", "app",
+            "--lanes", "A=BUG-603", sid="ses_lead",
+        )
+        self.run_board(
+            "--priority", "A", "P2", "--tags", "A", "UI, cli,ui",
+            "--owner", "A", "alice", "--merge-status", "A", "VERIFIED",
+            "--estimate", "A", "5", sid="ses_lead",
+        )
+        lane = json.loads((self.state / "20261208-meta-set" / "status.json").read_text())["lanes"][0]
+        self.assertEqual(lane["priority"], "p2")
+        self.assertEqual(lane["estimate"], "5")
+        self.assertEqual(lane["tags"], ["ui", "cli"])
+        self.assertEqual(lane["owner"], "alice")
+        self.assertEqual(lane["merge_status"], "verified")
+        ev = lane["history"][-1]
+        self.assertEqual(ev["type"], "transition")
+        for key in ("priority", "estimate", "tags", "owner", "merge_status"):
+            self.assertIn(key, ev["changes"])
+
+    def test_lane_metadata_add_in_one_invocation(self):
+        self.run_board(
+            "init", "--batch", "20261208-meta-add", "--repo", "app",
+            "--lanes", "A=BUG-604", sid="ses_lead",
+        )
+        self.run_board(
+            "--add", "B", "BUG-605", "--owner", "B", "bob", "--priority", "B", "p3",
+            sid="ses_lead",
+        )
+        lanes = {l["id"]: l for l in
+                 json.loads((self.state / "20261208-meta-add" / "status.json").read_text())["lanes"]}
+        self.assertEqual(lanes["B"]["owner"], "bob")
+        self.assertEqual(lanes["B"]["priority"], "p3")
+
+    def test_agent_update_lane_metadata(self):
+        self.run_board(
+            "agent", "start", "--id", "meta-agent", "--repo", "app",
+            "--task", "meta task", "--items", "BUG-606", sid="ses_agent",
+        )
+        self.run_board(
+            "agent", "update", "--batch", "meta-agent", "--priority", "P0",
+            "--tags", "backend", "--lane", "A", sid="ses_agent",
+        )
+        lane = json.loads((self.state / "meta-agent" / "status.json").read_text())["lanes"][0]
+        self.assertEqual(lane["priority"], "p0")
+        self.assertEqual(lane["tags"], ["backend"])
+
+    def test_lane_metadata_validation_errors(self):
+        self.run_board(
+            "init", "--batch", "20261208-meta-bad", "--repo", "app",
+            "--lanes", "A=BUG-607", sid="ses_lead",
+        )
+        r = self.run_board("--priority", "A", "p9", sid="ses_lead", expect=2)
+        self.assertTrue(r.stderr.startswith("board: "), r.stderr)
+        self.assertIn("unknown priority", r.stderr)
+        r = self.run_board("--merge-status", "A", "bogus", sid="ses_lead", expect=2)
+        self.assertTrue(r.stderr.startswith("board: "), r.stderr)
+        self.assertIn("unknown merge_status", r.stderr)
+
+        r = self.run_board(
+            "init", "--batch", "20261208-meta-bad-init", "--repo", "app",
+            "--lanes", "A=BUG-608", "--priority", "urgent", expect=2,
+        )
+        self.assertIn("unknown priority", r.stderr)
+        self.assertFalse((self.state / "20261208-meta-bad-init" / "status.json").exists())
+
+    def test_lane_metadata_legacy_batch_and_clear(self):
+        self.run_board(
+            "init", "--batch", "20261208-meta-clear", "--repo", "app",
+            "--lanes", "A=BUG-609", sid="ses_lead",
+        )
+        lane = json.loads((self.state / "20261208-meta-clear" / "status.json").read_text())["lanes"][0]
+        for key in ("priority", "estimate", "tags", "owner", "merge_status"):
+            self.assertNotIn(key, lane)
+
+        legacy = self.state / "legacy-meta-batch"
+        legacy.mkdir()
+        (legacy / "status.json").write_text(json.dumps({
+            "batch": "legacy-meta-batch", "kind": "team", "repos": {"app": "main@aaa111"},
+            "done": False,
+            "lanes": [{"id": "A", "items": "BUG-610", "state": "q", "at": 1,
+                       "history": [{"at": 1, "t": "10:00:00", "kind": "init", "state": "q"}]}],
+        }))
+        self.run_board("index", sid="ses_lead")
+        rows = {r["batch"]: r for r in json.loads((self.state / "batches.json").read_text())["batches"]}
+        self.assertNotIn("meta", rows["legacy-meta-batch"])
+        self.assertNotIn("meta", rows["20261208-meta-clear"])
+
+        self.run_board("--tags", "A", "ui,cli", sid="ses_lead")
+        self.run_board("--tags", "A", "", sid="ses_lead")
+        lane = json.loads((self.state / "20261208-meta-clear" / "status.json").read_text())["lanes"][0]
+        self.assertEqual(lane["tags"], [])
+        count = len(lane["history"])
+        self.run_board("--tags", "A", "", sid="ses_lead")
+        lane = json.loads((self.state / "20261208-meta-clear" / "status.json").read_text())["lanes"][0]
+        self.assertEqual(lane["tags"], [])
+        self.assertEqual(len(lane["history"]), count)
 
 
 if __name__ == "__main__":

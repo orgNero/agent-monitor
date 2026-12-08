@@ -43,6 +43,7 @@ import {
   kindBadge,
   laneSummaryCell,
   laneTableRows,
+  metaCell,
   normalizeRepos,
   partitionBatches,
   renderAlertRecords,
@@ -1316,5 +1317,50 @@ describe('structured history events (EX-IDEA-011)', () => {
     assert.ok(html.includes('s-dec">decision</span>'));
     assert.ok(html.includes('ship it'));
     assert.ok(!html.includes('· '));
+  });
+});
+
+describe('lane metadata (EX-IDEA-012)', () => {
+  const XSS = '<script>alert(1)</script>" onclick="alert(2)" &<>';
+
+  it('metaCell renders priority, estimate, tags, owner and merge status', () => {
+    const html = metaCell({
+      priority: 'p1', estimate: '2h', tags: ['ui', 'cli'],
+      owner: 'alice', merge_status: 'verified',
+    });
+    assert.ok(html.startsWith('<div class="chips">'));
+    assert.ok(html.includes('<span class="chip p1">p1</span>'));
+    assert.ok(html.includes('>2h</span>'));
+    assert.ok(html.includes('>#ui</span>'));
+    assert.ok(html.includes('>#cli</span>'));
+    assert.ok(html.includes('>@alice</span>'));
+    assert.ok(html.includes('<span class="chip ms">verified</span>'));
+  });
+
+  it('legacy or empty lanes render an em dash', () => {
+    assert.equal(metaCell({}), '<span class="dim">—</span>');
+    assert.equal(metaCell(null), '<span class="dim">—</span>');
+    assert.equal(metaCell({ tags: [] }), '<span class="dim">—</span>');
+  });
+
+  it('laneTableRows emits the Meta cell last and widens the history colspan', () => {
+    const doc = { lanes: [{ id: 'A', items: 'BUG-1', state: 'r', priority: 'p0', owner: 'alice' }] };
+    const html = laneTableRows(doc, false, 'b1');
+    assert.ok(html.includes('<td class="meta">'));
+    assert.equal((html.match(/<td/g) || []).length, 11);
+    assert.ok(laneTableRows({ lanes: [] }, false, 'b1').includes('<td colspan="11" class="dim">no lanes</td>'));
+    assert.ok(historyRow({ id: 'A', history: [] }, doc).includes('colspan="11"'));
+  });
+
+  it('escapes metadata payloads without interpolating classes', () => {
+    const html = metaCell({
+      priority: XSS, estimate: XSS, tags: [XSS], owner: XSS, merge_status: XSS,
+    });
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes('" onclick="'));
+    assert.ok(!html.includes('chip ' + XSS));
+    assert.ok(html.includes('&lt;script&gt;'));
+    assert.ok(html.includes('chip ms'));
+    assert.ok(html.includes('>#'));
   });
 });

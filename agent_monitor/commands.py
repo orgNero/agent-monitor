@@ -5,33 +5,41 @@ import os
 import shutil
 import time
 
-from . import events, modes, profile, state, telemetry, watcher_ctl
+from . import events, lane_meta, modes, profile, state, telemetry, watcher_ctl
 
-INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost"})
+INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost",
+                        "priority", "estimate", "tags", "owner", "merge_status"})
 INIT_USAGE = ('[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
-              '[--kind team|ship|agent] [--title T] [--budget N] [--budget-cost X] [--allow-overlap] [--force]')
+              '[--kind team|ship|agent] [--title T] [--budget N] [--budget-cost X] '
+              '[--priority p0-p3] [--estimate E] [--tags "a,b"] [--owner O] '
+              '[--merge-status pending|verified|merged] [--allow-overlap] [--force]')
 REGISTER_FLAGS = frozenset({
     "kind", "id", "batch", "state", "repos", "repo", "base", "items", "task", "title",
-    "note", "brief", "branch", "worktree", "session", "budget", "budget_cost"})
+    "note", "brief", "branch", "worktree", "session", "budget", "budget_cost",
+    "priority", "estimate", "tags", "owner", "merge_status"})
 REGISTER_USAGE = (
     '[--kind ship|agent] [--repo R] [--base S] [--items "..."] [--title T] [--state S] [--id B] '
     '[--note T] [--brief P] [--branch BR] [--worktree P] [--session S] [--repos "r=br@sha"] '
-    '[--batch B] [--task T] [--budget N] [--budget-cost X] [--allow-overlap]'
+    '[--batch B] [--task T] [--budget N] [--budget-cost X] [--priority p0-p3] [--estimate E] '
+    '[--tags "a,b"] [--owner O] [--merge-status pending|verified|merged] [--allow-overlap]'
 )
 AGENT_START_FLAGS = REGISTER_FLAGS - {"kind"}
 AGENT_START_USAGE = (
     '[--repo R] [--base S] [--task T] [--items "..."] [--worktree P] '
     '[--state r|b] [--id B] [--note T] [--brief P] [--branch BR] '
-    '[--session S] [--repos "r=br@sha"] [--batch B] [--allow-overlap]'
+    '[--session S] [--repos "r=br@sha"] [--batch B] [--priority p0-p3] [--estimate E] '
+    '[--tags "a,b"] [--owner O] [--merge-status pending|verified|merged] [--allow-overlap]'
 )
 AGENT_UPDATE_FLAGS = frozenset({
     "batch", "state", "items", "title", "note", "evidence",
     "branch", "repo", "base", "worktree", "lane",
+    "priority", "estimate", "tags", "owner", "merge_status",
 })
 AGENT_UPDATE_USAGE = (
     '[--batch B] [--state S] [--note T] [--evidence E] [--items "..."] '
     '[--title T] [--repo R] [--base S] [--branch BR] [--worktree P] '
-    '[--lane L] [--allow-overlap]'
+    '[--priority p0-p3] [--estimate E] [--tags "a,b"] [--owner O] '
+    '[--merge-status pending|verified|merged] [--lane L] [--allow-overlap]'
 )
 GC_USAGE = '[--older-than DAYS] [--dry-run]'
 
@@ -109,6 +117,10 @@ def cmd_init(a):
         lanes.append(state._new_lane(lid.strip(), items.strip(), now, ts_str))
     if not lanes:
         state.die("init needs --lanes")
+    try:
+        lane_meta.apply(lanes, opts)
+    except ValueError as e:
+        state.die(str(e))
 
     new_items = sorted({iid for l in lanes for iid in state.extract_item_ids(l["items"])})
     state._check_and_warn_overlaps(batch, new_items, repos.keys(), allow_overlap=opts["allow_overlap"])
@@ -177,7 +189,12 @@ def _register_single_lane(kind, opts, command):
         lane["worktree"] = profile._normalize_worktree(opts["worktree"])
     if sid:
         lane["session"] = sid
-    init_changes = {k: lane[k] for k in ("repo", "brief", "branch", "worktree", "session", "note") if lane.get(k)}
+    try:
+        lane_meta.apply(lane, opts)
+    except ValueError as e:
+        state.die(str(e))
+    init_changes = {k: lane[k] for k in ("repo", "brief", "branch", "worktree", "session", "note",
+                                        *lane_meta.META_FIELDS) if lane.get(k)}
     if init_changes:
         lane["history"][0]["changes"] = init_changes
 
@@ -291,6 +308,10 @@ def cmd_agent(a):
             state.sync_legacy_repo_fields(d)
     if "worktree" in opts:
         lane["worktree"] = profile._normalize_worktree(opts["worktree"]) if opts["worktree"] else ""
+    try:
+        lane_meta.apply(lane, opts)
+    except ValueError as e:
+        state.die(str(e))
 
     lane["at"] = now
     state_changed = lane["state"] != prev["state"]

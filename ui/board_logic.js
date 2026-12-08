@@ -539,6 +539,22 @@ export function stateCell(l, s) {
     `<span class="age" data-at="${esc(at)}" data-quiet="${quiet ? 1 : 0}"></span>` + actHtml;
 }
 
+export function metaCell(l) {
+  if (!l) return '<span class="dim">—</span>';
+  const chips = [];
+  if (l.priority) {
+    const pri = String(l.priority);
+    const known = new Set(['p0', 'p1', 'p2', 'p3']).has(pri);
+    chips.push(`<span class="chip${known ? ' ' + pri : ''}">${esc(pri)}</span>`);
+  }
+  if (l.estimate) chips.push(`<span class="chip">${esc(l.estimate)}</span>`);
+  const tags = Array.isArray(l.tags) ? l.tags : (l.tags ? String(l.tags).split(',') : []);
+  tags.filter(t => t).forEach(t => chips.push(`<span class="chip">#${esc(t)}</span>`));
+  if (l.owner) chips.push(`<span class="chip">@${esc(l.owner)}</span>`);
+  if (l.merge_status) chips.push(`<span class="chip ms">${esc(l.merge_status)}</span>`);
+  return chips.length ? `<div class="chips">${chips.join('')}</div>` : '<span class="dim">—</span>';
+}
+
 export function briefCell(l) {
   if (!l || !l.brief) return '—';
   if (l.brief === 'direct') return '<span class="dim">direct</span>';
@@ -658,7 +674,7 @@ export function historyRow(l, s) {
       (items ? `<ul class="hist-list">${items}</ul>` : '') +
       `<div class="dim" style="font-size:12px${items ? ';margin-top:6px' : ''}">No event history recorded for this lane (legacy batch).</div>`;
   }
-  return `<tr class="hist-row" data-hist="${esc(l.id)}"><td colspan="10"><div class="hist-box">${body}</div></td></tr>`;
+  return `<tr class="hist-row" data-hist="${esc(l.id)}"><td colspan="11"><div class="hist-box">${body}</div></td></tr>`;
 }
 
 export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
@@ -678,8 +694,9 @@ export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
 <td class="note">${esc(l.note || '')}</td>
 <td>${tokensCell(ltok)}</td>
 <td>${sessionCell(l)}</td>
+<td class="meta">${metaCell(l)}</td>
 </tr>` + (isOpen ? historyRow(l, s) : '');
-  }).join('') || '<tr><td colspan="10" class="dim">no lanes</td></tr>';
+  }).join('') || '<tr><td colspan="11" class="dim">no lanes</td></tr>';
 }
 
 export function laneSummaryCell(b) {

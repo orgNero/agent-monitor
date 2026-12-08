@@ -33,6 +33,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --decision "text" --lane D             # durable decision log
   board --standing "text"                      # batch-wide constraint / note
   board --note C "blocker text"                # note / gate fact on a lane
+  board --priority A p1 --tags A "ui,cli" --owner A alice  # optional lane metadata
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
   board show [--md] [--json]                   # compact summary / markdown table / JSON
@@ -49,7 +50,7 @@ import os
 import sys
 import time
 
-from . import check, commands, digest, doctor, events, health, modes, profile, retry, server, show, state, telemetry, verify
+from . import check, commands, digest, doctor, events, health, lane_meta, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
@@ -199,6 +200,18 @@ def main(argv=None):
                 repos[rname] = rbase
                 state.sync_legacy_repo_fields(d)
                 changed = True
+                i += 3
+                continue
+            if key.replace("-", "_") in lane_meta.META_FIELDS:
+                if i + 2 >= len(argv):
+                    state.die(f"--{key} needs <lane> <value>")
+                lid = argv[i + 1]
+                lane = state.lane_or_die(d, lid)
+                try:
+                    lane_meta.apply(lane, {key.replace("-", "_"): argv[i + 2]})
+                except ValueError as e:
+                    state.die(str(e))
+                touched.append(lid)
                 i += 3
                 continue
             if key in ("decision", "standing", "note", "brief", "evidence", "branch",

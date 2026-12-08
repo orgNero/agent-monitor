@@ -125,8 +125,8 @@ function initSingleBatch(batch) {
 <div id="collector"></div>
 <div class="wrap">
 <table>
-<thead><tr><th>#</th><th>Items</th><th>State</th><th>Brief</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Note</th><th title="input / output tokens">Tokens</th><th>Session</th></tr></thead>
-<tbody id="rows"><tr><td colspan="10" class="dim">waiting for status.json…</td></tr></tbody>
+<thead><tr><th>#</th><th>Items</th><th>State</th><th>Brief</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Note</th><th title="input / output tokens">Tokens</th><th>Session</th><th>Meta</th></tr></thead>
+<tbody id="rows"><tr><td colspan="11" class="dim">waiting for status.json…</td></tr></tbody>
 </table>
 </div>
 <div class="sec">
@@ -177,7 +177,7 @@ function initSingleBatch(batch) {
         lastState = null;
         document.getElementById('meta').innerHTML = '<span class="stale">no status.json for ' + esc(batch) + '</span>';
         document.getElementById('age').textContent = '';
-        document.getElementById('rows').innerHTML = '<tr><td colspan="10" class="dim">waiting…</td></tr>';
+        document.getElementById('rows').innerHTML = '<tr><td colspan="11" class="dim">waiting…</td></tr>';
       }
       return;
     }
@@ -282,7 +282,7 @@ function initMonitor() {
         <a href="/?batch=${encodeURIComponent(b.batch)}">open full board ↗</a>
       </div>
       <div class="wrap"><table>
-        <thead><tr><th>#</th><th>Items</th><th>State</th><th>Brief</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Note</th><th title="input / output tokens">Tokens</th><th>Session</th></tr></thead>
+        <thead><tr><th>#</th><th>Items</th><th>State</th><th>Brief</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Note</th><th title="input / output tokens">Tokens</th><th>Session</th><th>Meta</th></tr></thead>
         <tbody>${laneTableRows(doc, multi, b.batch, openLanes)}</tbody>
       </table></div>
       ${metaHtml}

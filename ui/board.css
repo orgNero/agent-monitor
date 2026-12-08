@@ -93,6 +93,11 @@ li b{color:#fff}
 .alert.warn{background:#2c2514;border-color:#594720;color:#f5c451}
 .chips{display:flex;flex-wrap:wrap;gap:4px}
 .chip{display:inline-block;padding:0 5px;border-radius:5px;font-size:11px;font-weight:600;white-space:nowrap}
+.chip.p0{background:#2d161a;border:1px solid #5b2730;color:#ff9ba3}
+.chip.p1{background:#2c2514;border:1px solid #594720;color:#f5c451}
+.chip.p2{background:#152333;border:1px solid #24445f;color:#8fb7ff}
+.chip.p3{background:#1b1f28;border:1px solid #2a2f3a;color:#9aa3b2}
+.chip.ms{background:#1a2330;border:1px solid #2f4460;color:#9fc0ef}
 .open-link{font-size:11px;color:#8fb7ff;margin-left:8px;font-weight:400}
 .items-cell{max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#aeb6c4}
 tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
@@ -118,7 +123,7 @@ tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
   .flt,.copy{padding:6px 12px;min-height:32px}
   .sec-toggle{min-height:32px}
   tr.lane-row td,tr.team-row td{padding:9px 10px}
-  /* 10-col lane + drawer tables (board_ui.js:118, board_ui.js:264):
+  /* 11-col lane + drawer tables (board_ui.js:128, board_ui.js:285):
      keep #, State, Branch; hide Items, Brief, Worktree, Evidence, Note, Tokens, Session */
   table:has(> thead > tr > th:nth-child(10)) :is(th,td):nth-child(n+2):not(:nth-child(3)):not(:nth-child(5)){display:none}
   /* all-teams table (board_ui.js:298): keep Run, Status, Lanes/Activity, Updated;
@@ -132,7 +137,7 @@ tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
 }
 @media (max-width:420px){
   .kpi-card{flex-basis:100%}
-  /* 10-col lane + drawer tables (board_ui.js:118, board_ui.js:264):
+  /* 11-col lane + drawer tables (board_ui.js:128, board_ui.js:285):
      keep #, State only (≤700px rule already hid the others) */
   table:has(> thead > tr > th:nth-child(10)) :is(th,td):nth-child(5){display:none}
 }

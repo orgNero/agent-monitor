@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from . import events, modes, pricing
+from . import events, lane_meta, modes, pricing
 
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -39,7 +39,7 @@ LABELS = {
     "q": "queued", "b": "briefing", "w": "brief-ready", "r": "implementing",
     "v": "revising", "d": "done", "x": "failed", "e": "merged",
 }
-TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note")
+TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note", "priority", "estimate", "tags", "owner", "merge_status")  # lane_meta.META_FIELDS
 BLOCKED_ROOT_NAMES = frozenset({
     "board", "sessions.json", "port", "pid", "current", "briefs-root", "archive", "__pycache__",
 })
@@ -240,6 +240,7 @@ def rebuild_index():
             row["budget"] = doc["budget"]
         if isinstance(doc.get("budget_cost"), (int, float)) and not isinstance(doc["budget_cost"], bool):
             row["budget_cost"] = doc["budget_cost"]
+        row.update(lane_meta.row_meta(lanes))
         rows.append(row)
     payload = {
         "ts": now_ms,

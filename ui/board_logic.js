@@ -620,20 +620,23 @@ export function historyRow(l, s) {
   if (hist.length) {
     let prevAt = 0;
     const items = hist.map((ev, idx) => {
-      const dur = idx > 0 && ev.at && prevAt ? fmtDur(ev.at - prevAt) : '';
+      const dur = ev.duration_ms != null
+        ? fmtDur(ev.duration_ms)
+        : (idx > 0 && ev.at && prevAt ? fmtDur(ev.at - prevAt) : '');
       if (ev.at) prevAt = ev.at;
       const t = ev.t || (ev.at ? new Date(ev.at).toTimeString().slice(0, 8) : '—');
+      const type = ev.type || ev.kind || (ev.from ? 'transition' : '');
       let main = '';
-      if (ev.kind === 'init') {
+      if (type === 'init') {
         main = `${badge(ev.state || 'q')} <span class="dim">lane created</span>`;
-      } else if (ev.kind === 'decision') {
+      } else if (type === 'decision') {
         main = `<span class="b s-dec">decision</span> <span>${esc(ev.text || '')}</span>`;
-      } else if (ev.kind === 'pulse') {
+      } else if (type === 'pulse') {
         main = `<span class="b s-pulse">pulse</span> <span class="dim">${esc(ev.text || '')}</span>`;
-      } else if (ev.kind === 'verify') {
+      } else if (type === 'verify') {
         main = `<span class="b s-pulse">verify</span> <span class="dim">base ${esc(ev.result || '?')}</span>` +
           (ev.reason ? ` <span class="dim">${esc(ev.reason)}</span>` : '');
-      } else if (ev.from) {
+      } else if (type === 'transition' && ev.from) {
         main = `${badge(ev.from)} <span class="dim">→</span> ${badge(ev.state)}`;
       } else {
         main = `${badge(ev.state)} <span class="dim">updated</span>`;
@@ -643,6 +646,7 @@ export function historyRow(l, s) {
         : '';
       return `<li class="hist-item"><span class="hist-t">${esc(t)}</span>` +
         `<span class="hist-dur">${esc(dur)}</span>${main}` +
+        (ev.actor ? `<span class="dim">· ${esc(ev.actor)}</span>` : '') +
         (ch ? `<span class="hist-changes">${ch}</span>` : '') + `</li>`;
     }).join('');
     body = `<div class="hist-hdr">Event history (${hist.length})</div><ul class="hist-list">${items}</ul>`;

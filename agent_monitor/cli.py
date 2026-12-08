@@ -49,7 +49,7 @@ import os
 import sys
 import time
 
-from . import check, commands, digest, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
+from . import check, commands, digest, doctor, events, health, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
@@ -268,18 +268,15 @@ def main(argv=None):
                 if k != "state" and lane.get(k, "") != prev.get(k, "")
             }
             if state_changed or diff:
-                ev = {"at": now, "t": ts_str, "state": new_state}
+                extra = {"changes": diff} if diff else {}
                 if state_changed and prev_state:
-                    ev["from"] = prev_state
-                if diff:
-                    ev["changes"] = diff
-                lane.setdefault("history", []).append(ev)
+                    extra["from"] = prev_state
+                events.append_event(lane, now, ts_str, type="transition",
+                                    actor=state.session_id() or "lead", **extra)
     for lid, text in lane_decisions:
         lane = state.lane_or_die(d, lid)
-        lane.setdefault("history", []).append({
-            "at": now, "t": ts_str, "kind": "decision",
-            "state": lane["state"], "text": text,
-        })
+        events.append_event(lane, now, ts_str, type="decision", kind="decision",
+                            actor=state.session_id() or "lead", text=text)
     state.save(p, d)
     modes.finish(
         "update",

@@ -937,10 +937,10 @@ describe('XSS escaping & path traversal hardening', () => {
         note: XSS,
         session: XSS,
         history: [
-          { t: '12:00:00', at: 1_700_000_000_000, kind: 'init', state: 'q' },
+          { t: '12:00:00', at: 1_700_000_000_000, kind: 'init', state: 'q', type: 'init', actor: XSS },
           { t: '12:01:00', at: 1_700_000_060_000, from: 'q', state: 'r', changes: { note: XSS, brief: '../secret.md', session: XSS, cleared_k: '' } },
-          { t: '12:02:00', at: 1_700_000_120_000, kind: 'decision', text: XSS },
-          { t: '12:03:00', at: 1_700_000_180_000, kind: 'pulse', text: XSS },
+          { t: '12:02:00', at: 1_700_000_120_000, kind: 'decision', type: 'decision', actor: XSS, text: XSS },
+          { t: '12:03:00', at: 1_700_000_180_000, kind: 'pulse', type: 'pulse', actor: XSS, text: XSS },
         ],
       }],
       decisions: [{ t: '12:00', lane: XSS, text: XSS }],
@@ -1261,5 +1261,60 @@ describe('help section (EX-IDEA-025)', () => {
     } finally {
       HELP_SECTIONS.pop();
     }
+  });
+});
+
+describe('structured history events (EX-IDEA-011)', () => {
+  const START = 1_700_000_000_000;
+
+  it('prefers stored duration_ms and renders the actor', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { t: '12:00:00', at: START, kind: 'init', type: 'init', actor: 'lead', state: 'q' },
+        {
+          t: '12:01:30', at: START + 90_000, type: 'transition', actor: 'ses_impl',
+          from: 'q', state: 'r', duration_ms: 90_000,
+        },
+      ],
+    };
+    const html = historyRow(lane, {});
+    assert.ok(html.includes('<span class="hist-dur">+1m 30s</span>'));
+    assert.ok(html.includes('· ses_impl'));
+    assert.ok(html.includes('· lead'));
+    assert.ok(!html.includes('duration_ms'));
+  });
+
+  it('stored duration wins over the pulse-distorted derivation', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { at: START, kind: 'init', type: 'init', state: 'q' },
+        { at: START + 5_000, state: 'r', from: 'q', type: 'transition' },
+        { at: START + 6_000, kind: 'pulse', type: 'pulse', text: 'mid' },
+        { at: START + 65_000, state: 'd', from: 'r', type: 'transition', duration_ms: 60_000 },
+      ],
+    };
+    const html = historyRow(lane, {});
+    const items = html.split('<li class="hist-item">');
+    assert.ok(items[4].includes('<span class="hist-dur">+1m</span>'));
+    assert.ok(!items[4].includes('+59s'));
+  });
+
+  it('legacy events without structured fields keep derivation and kind inference', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { t: '12:00:00', at: START, kind: 'init', state: 'q' },
+        { t: '12:00:30', at: START + 30_000, from: 'q', state: 'r' },
+        { t: '12:01:00', at: START + 60_000, kind: 'decision', text: 'ship it' },
+      ],
+    };
+    const html = historyRow(lane, {});
+    assert.ok(html.includes('lane created'));
+    assert.ok(html.includes('<span class="hist-dur">+30s</span>'));
+    assert.ok(html.includes('s-dec">decision</span>'));
+    assert.ok(html.includes('ship it'));
+    assert.ok(!html.includes('· '));
   });
 });

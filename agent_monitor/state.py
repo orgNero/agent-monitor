@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from . import modes, pricing
+from . import events, modes, pricing
 
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -423,13 +423,14 @@ def sync_legacy_repo_fields(d):
         d["repo"] = ", ".join(repos.keys())
         d["base"] = ""
 
-def _new_lane(lid, items, now, ts_str, state="q"):
-    return {
+def _new_lane(lid, items, now, ts_str, state="q", actor="lead"):
+    lane = {
         "id": lid, "repo": "", "items": items, "state": state,
         "brief": "", "branch": "", "worktree": "", "session": "",
-        "evidence": "", "note": "", "at": now,
-        "history": [{"at": now, "t": ts_str, "kind": "init", "state": state}],
+        "evidence": "", "note": "", "at": now, "history": [],
     }
+    events.append_event(lane, now, ts_str, type="init", actor=actor, kind="init")
+    return lane
 
 def _next_batch_id(prefix):
     base = f"{prefix}-{time.strftime('%Y%m%d-%H%M')}"

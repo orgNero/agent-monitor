@@ -2995,5 +2995,120 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(r.stdout, "")
 
 
+    def test_structured_events_type_actor_and_duration(self):
+        self.run_board(
+            "init", "--batch", "20261208-events", "--repo", "app",
+            "--lanes", "A=BUG-501", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_child", sid="ses_lead")
+        self.run_board("pulse", "working on it", sid="ses_child")
+        self.run_board("A=d:abc1234", sid="ses_lead")
+
+        doc = json.loads((self.state / "20261208-events" / "status.json").read_text())
+        hist = doc["lanes"][0]["history"]
+        self.assertEqual(
+            [ev.get("type") for ev in hist],
+            ["init", "transition", "pulse", "transition"],
+        )
+        self.assertEqual(hist[0]["kind"], "init")
+        self.assertEqual(hist[0]["actor"], "lead")
+        self.assertNotIn("duration_ms", hist[0])
+        self.assertEqual(hist[1]["actor"], "ses_lead")
+        self.assertEqual((hist[1]["from"], hist[1]["state"]), ("q", "r"))
+        self.assertEqual(hist[2]["actor"], "ses_child")
+        # transition duration anchors on the last non-pulse event, not the pulse
+        self.assertEqual(hist[3]["duration_ms"], hist[3]["at"] - hist[1]["at"])
+        self.assertEqual(hist[2]["duration_ms"], hist[2]["at"] - hist[1]["at"])
+        self.assertEqual((hist[3]["from"], hist[3]["state"]), ("r", "d"))
+
+    def test_pulse_dedup_recomputes_duration_and_at(self):
+        self.run_board(
+            "init", "--batch", "20261208-dedup", "--repo", "app",
+            "--lanes", "A=BUG-502", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_child", sid="ses_lead")
+        self.run_board("pulse", "same activity", sid="ses_child")
+        doc = json.loads((self.state / "20261208-dedup" / "status.json").read_text())
+        first = [ev for ev in doc["lanes"][0]["history"] if ev.get("kind") == "pulse"][0]
+        time.sleep(0.02)
+        self.run_board("pulse", "same activity", sid="ses_child")
+
+        doc = json.loads((self.state / "20261208-dedup" / "status.json").read_text())
+        hist = doc["lanes"][0]["history"]
+        pulses = [ev for ev in hist if ev.get("kind") == "pulse"]
+        self.assertEqual(len(pulses), 1)
+        anchor = hist[1]
+        self.assertGreater(pulses[0]["at"], first["at"])
+        self.assertEqual(pulses[0]["duration_ms"], pulses[0]["at"] - anchor["at"])
+
+    def test_legacy_history_events_are_not_rewritten(self):
+        self.run_board(
+            "init", "--batch", "20261208-legacy", "--repo", "app",
+            "--lanes", "A=BUG-503", sid="ses_lead",
+        )
+        path = self.state / "20261208-legacy" / "status.json"
+        doc = json.loads(path.read_text())
+        legacy = [
+            {"at": 1, "t": "10:00:00", "kind": "init", "state": "q"},
+            {"at": 2, "t": "10:00:01", "state": "r", "from": "q"},
+        ]
+        doc["lanes"][0]["history"] = [dict(ev) for ev in legacy]
+        path.write_text(json.dumps(doc, indent=1) + "\n")
+
+        self.run_board("A=d", sid="ses_lead")
+        hist = json.loads(path.read_text())["lanes"][0]["history"]
+        self.assertEqual(hist[0], legacy[0])
+        self.assertEqual(hist[1], legacy[1])
+        self.assertEqual(hist[-1]["type"], "transition")
+        self.assertIn("actor", hist[-1])
+
+    def test_retry_verify_and_budget_events_carry_structured_fields(self):
+        self.run_board(
+            "register", "--kind", "agent", "--repo", "app", "--base", "main@abc123",
+            "--items", "BUG-504", "--id", "20261208-writers", sid="ses_impl",
+        )
+        self.run_board(
+            "agent", "fail", "--batch", "20261208-writers", "--note", "boom", sid="ses_impl",
+        )
+        self.run_board(
+            "retry", "A", "--batch", "20261208-writers", "--note", "resolved", sid="ses_impl",
+        )
+        path = self.state / "20261208-writers" / "status.json"
+        lane = json.loads(path.read_text())["lanes"][0]
+        retry_ev = lane["history"][-1]
+        self.assertEqual(
+            (retry_ev["kind"], retry_ev["type"], retry_ev["state"], retry_ev["from"]),
+            ("retry", "retry", "q", "x"),
+        )
+        self.assertEqual(retry_ev["note"], "resolved")
+        self.assertEqual(retry_ev["session"], "ses_impl")
+        self.assertEqual(retry_ev["actor"], "ses_impl")
+        self.assertIn("duration_ms", retry_ev)
+        self.assertEqual(lane["history"][0]["actor"], "ses_impl")
+
+        self.run_board(
+            "verify-base", "20261208-writers", "--lane", "A", sid="ses_impl",
+        )
+        lane = json.loads(path.read_text())["lanes"][0]
+        verify_ev = lane["history"][-1]
+        self.assertEqual(
+            (verify_ev["kind"], verify_ev["type"], verify_ev["result"]),
+            ("verify", "verify", "unknown"),
+        )
+        self.assertEqual(verify_ev["actor"], "lead")
+
+        self.run_board(
+            "init", "--batch", "20261208-budget-ev", "--repo", "app",
+            "--lanes", "A=BUG-505", "--budget", "100", sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_budget", sid="ses_lead")
+        self.run_board("pulse", "--tokens-in", "200", "over budget", sid="ses_budget")
+        lane = json.loads((self.state / "20261208-budget-ev" / "status.json").read_text())["lanes"][0]
+        budget_ev = [ev for ev in lane["history"] if ev.get("kind") == "budget"][-1]
+        self.assertEqual((budget_ev["type"], budget_ev["kind"]), ("budget", "budget"))
+        self.assertEqual(budget_ev["actor"], "ses_budget")
+        self.assertIn("duration_ms", budget_ev)
+
+
 if __name__ == "__main__":
     unittest.main()

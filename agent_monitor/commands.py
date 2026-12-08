@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 
-from . import modes, profile, state, telemetry, watcher_ctl
+from . import events, modes, profile, state, telemetry, watcher_ctl
 
 INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost"})
 INIT_USAGE = ('[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
@@ -163,7 +163,8 @@ def _register_single_lane(kind, opts, command):
 
     now = int(time.time() * 1000)
     ts_str = time.strftime("%H:%M:%S")
-    lane = state._new_lane("A", items_text, now, ts_str, state=lane_state)
+    sid = opts.get("session") or state.session_id()
+    lane = state._new_lane("A", items_text, now, ts_str, state=lane_state, actor=sid or "lead")
     if opts.get("repo"):
         lane["repo"] = opts["repo"]
     if opts.get("note") or opts.get("task"):
@@ -174,7 +175,6 @@ def _register_single_lane(kind, opts, command):
         lane["branch"] = opts["branch"]
     if opts.get("worktree"):
         lane["worktree"] = profile._normalize_worktree(opts["worktree"])
-    sid = opts.get("session") or state.session_id()
     if sid:
         lane["session"] = sid
     init_changes = {k: lane[k] for k in ("repo", "brief", "branch", "worktree", "session", "note") if lane.get(k)}
@@ -303,12 +303,11 @@ def cmd_agent(a):
     }
     ev = {}
     if state_changed or diff:
-        ev = {"at": now, "t": ts_str, "state": lane["state"]}
+        extra = {"changes": diff} if diff else {}
         if state_changed and prev["state"]:
-            ev["from"] = prev["state"]
-        if diff:
-            ev["changes"] = diff
-        lane.setdefault("history", []).append(ev)
+            extra["from"] = prev["state"]
+        ev = events.append_event(lane, now, ts_str, type="transition",
+                                 actor=sid or "lead", **extra)
 
     state.save(p, d)
     suffix = " (done)" if d.get("done") else ""

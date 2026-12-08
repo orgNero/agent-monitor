@@ -109,11 +109,19 @@ Lifecycle:
    Never pass `--restart` unless recovering a dead server (it bounces the shared
    server for every other open team board). {{BOARD_OPEN_LIFECYCLE}} The page and the tab title
    (`A:r B:r C:d`) update themselves.
+   Immediately after, `$BOARD health` must report `collector: ON`; if it reports
+   `OFF`, start the harness watcher with the printed command before launching
+   children (serve auto-starts one for the served workspace unless it ran with
+   `--no-watcher` or no default harness store exists).
 3. When you launch a child or create a worktree, record its coordinates in the
    same call that sets the state:
    `$BOARD A=r:<item> --repo A <repo> --brief A <BRIEFS_DIR>/<item>-*.md --worktree A <worktree-path> --session A <child-session-id>`
-   (Use `--brief A direct` when Scope Triage chooses direct implementation; omit
-   `--session` when the harness exposes no child session id.)
+   (Use `--brief A direct` when Scope Triage chooses direct implementation.)
+   `--session <lane> <child-session-id>` is recorded **in the same call that
+   launches the child**, for every lane type — `A`/`B` implementers, `INT`,
+   `AUD`, `M-*`, `SYNC`, and any lane added after `init`: an unbound lane is
+   invisible to the collector (no activity, no tokens). If the harness returns
+   no child session id, record `--note <lane> "unbound: no child session id"`.
    The board links the brief (served read-only from `<BRIEFS_DIR>`) and
    the worktree (served read-only from `<WORKTREES_ROOT>`, with dotfiles/secrets and
    out-of-tree symlinks blocked); the session id is a copy-on-click button,

@@ -783,6 +783,38 @@ export function renderHealth(h, now = Date.now()) {
   return parts.join('');
 }
 
+export function renderCollectorBanner(h, now = Date.now()) {
+  if (!h || typeof h !== 'object') return '';
+  const c = h.collector;
+  if (!c || typeof c !== 'object') return '';
+  const state = typeof c.state === 'string' ? c.state : '';
+  const liveBatches = Number(c.live_batches) || 0;
+  const running = Array.isArray(c.running) ? c.running.filter(Boolean) : [];
+  const unbound = Array.isArray(c.unbound) ? c.unbound.filter(u => u && typeof u === 'object') : [];
+  const unboundCount = Number(c.unbound_count) || 0;
+  const fix = typeof c.fix === 'string' ? c.fix : '';
+  const out = [];
+  if ((state === 'off' || state === 'stale') && liveBatches > 0) {
+    const who = running.length ? ' (' + running.map(esc).join(', ') + ')' : '';
+    const polled = c.last_poll_ms ? 'last poll ' + esc(ago(c.last_poll_ms, now)) : 'no poll recorded';
+    const why = state === 'stale'
+      ? `harness watcher is wedged (${polled})`
+      : 'no harness watcher is running for this workspace';
+    out.push(`<div class="alert err"><b>NO COLLECTOR:</b> ${why}${who} — ` +
+      `${esc(liveBatches)} live batch${liveBatches === 1 ? '' : 'es'}: lane activity and tokens will not update.` +
+      (fix ? ` fix: <code>${esc(fix)}</code>` : '') + '</div>');
+  }
+  if (unboundCount > 0) {
+    const names = unbound.map(u => esc(u.lane)).join(', ');
+    const hidden = unboundCount - unbound.length;
+    const more = hidden > 0 ? ` (+${esc(hidden)} more)` : '';
+    out.push(`<div class="alert err"><b>UNBOUND LANE:</b> ${names || '—'}${more} — ` +
+      'running with no recorded session, so no watcher can report its activity or tokens.' +
+      (fix && state === 'on' ? ` fix: <code>${esc(fix)}</code>` : '') + '</div>');
+  }
+  return out.join('');
+}
+
 export function renderDecisions(decisions) {
   const d = decisions || [];
   return d.length

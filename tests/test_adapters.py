@@ -400,6 +400,30 @@ class AdapterCommonTest(unittest.TestCase):
                 c.status_daemon(states[0], ".test.pid", "test_marker")
             self.assertIn("last poll: 0s ago · last effective: 0s ago", out.getvalue())
 
+    def test_daemon_loop_ticks_board_index(self):
+        c = self.common
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = pathlib.Path(td)
+            board = state_dir / "board"
+            board.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls.log"\n')
+            board.chmod(0o755)
+            pid_name = ".test-watcher.pid"
+            calls = {"n": 0}
+
+            def step_fn():
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    raise SystemExit(0)
+
+            old_tick = c.INDEX_TICK_SEC
+            c.INDEX_TICK_SEC = 0.0
+            try:
+                with self.assertRaises(SystemExit):
+                    c.run_daemon_loop(state_dir, pid_name, step_fn, 0.05)
+            finally:
+                c.INDEX_TICK_SEC = old_tick
+            self.assertIn("index --if-stale", (state_dir / "calls.log").read_text())
+
 
 class _BoardFixtureMixin:
     def _setup_board(self):

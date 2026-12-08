@@ -560,4 +560,18 @@ allows version-tag action refs (`ref-pin`); SHA pinning is tracked under
 CI-IDEA-007. Note that `agent_monitor/state.py` re-exports `LABELS`, `STATES`
 and `TERMINAL_STATES` for other modules — never let `ruff --fix` strip them.
 
+Measure subprocess-aware coverage locally (the `.github/coverage` bootstrap is
+loaded by every interpreter, including the `board`/`wf` scripts the tests spawn;
+coverage is a dev/CI tool only, never a runtime dependency, and the report
+enforces `fail_under` from `.coveragerc`):
+
+```bash
+python3 -m pip install "coverage>=7.4,<8"
+PYTHONPATH="$PWD/.github/coverage" COVERAGE_PROCESS_START="$PWD/.coveragerc" \
+COVERAGE_FILE="$PWD/.coverage" python3 -m unittest discover -s tests
+PYTHONPATH="$PWD/.github/coverage" COVERAGE_PROCESS_START="$PWD/.coveragerc" \
+COVERAGE_FILE="$PWD/.coverage" python3 -m unittest discover -s workflows/skills/feature-brief/tests
+python3 -m coverage combine && python3 -m coverage report
+```
+
 Commit messages referencing `BUG-NNN` or `EX-IDEA-NNN` point to items in the maintainer's private issue tracker rather than GitHub Issues.

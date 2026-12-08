@@ -6,3 +6,7 @@ __pycache__/
 .DS_Store
 AGENTS.md
 .team-status/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/

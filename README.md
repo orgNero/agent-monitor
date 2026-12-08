@@ -66,6 +66,7 @@ Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically f
 | Variable | Purpose | Default |
 |---|---|---|
 | `AGENT_MONITOR_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
+| `AGENT_MONITOR_PORTS` | Board server port search set: a single port (`9000`), comma-separated list (`9000,9100`), or inclusive range (`9000-9010`); also bounds `serve`/`monitor` `--port N` | `8765-8775` |
 | `AGENT_MONITOR_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
 | `AGENT_MONITOR_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
 | `AGENT_MONITOR_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
@@ -104,6 +105,8 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 # Start (or reuse) the server and print the Workspace Monitor URL
 <workspace>/.team-status/board monitor
 ```
+
+The server searches `8765-8775` by default; set `AGENT_MONITOR_PORTS` (single port, comma list, or inclusive range) to change the search set, and optionally select one port within it with `board monitor --port 9005` / `board serve --port 9005`.
 
 ### Project profile (`project.json`)
 

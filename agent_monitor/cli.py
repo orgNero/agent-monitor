@@ -3,8 +3,8 @@
 Tracks multi-lane /team batches, single-item /ship runs, and loose standalone
 agents in one workspace monitor (http://127.0.0.1:<port>/).
 
-  board monitor                                # start/reuse server, print workspace monitor URL
-  board serve [--restart] [batch]              # start/reuse server, print batch URL
+  board monitor [--port N]                     # start/reuse server, print workspace monitor URL
+  board serve [--restart] [--port N] [batch]   # start/reuse server, print batch URL
   board stop                                   # stop the board server
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
@@ -36,6 +36,11 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
   board show [--md]                            # compact summary / markdown table
+
+Environment:
+  AGENT_MONITOR_PORTS sets the localhost server port search set: a single port
+  (`9000`), comma list (`9000,9100`), or inclusive range (`9000-9010`); default
+  `8765-8775`. `serve`/`monitor --port N` must fall inside that set.
 """
 import os
 import sys

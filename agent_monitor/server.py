@@ -330,7 +330,85 @@ def cmd_httpd(a):
             pass
 
 
-def _ensure_server(restart=False, exclude_batch=None):
+def _parse_ports(spec):
+    """Parse AGENT_MONITOR_PORTS: a single port, comma list, or inclusive range."""
+    ports = []
+    seen = set()
+
+    def bad(reason):
+        state.die(f"invalid AGENT_MONITOR_PORTS {spec!r}: {reason}")
+
+    for raw in spec.split(","):
+        part = raw.strip()
+        if not part:
+            bad("empty entry")
+        if "-" in part:
+            lo_s, _, hi_s = part.partition("-")
+            lo_s, hi_s = lo_s.strip(), hi_s.strip()
+            try:
+                lo, hi = int(lo_s), int(hi_s)
+            except ValueError:
+                bad(f"malformed range {part!r}")
+            if lo > hi:
+                bad(f"descending range {part!r}")
+            if lo < 1 or hi > 65535:
+                bad(f"range {part!r} outside 1..65535")
+            candidates = range(lo, hi + 1)
+        else:
+            try:
+                candidates = [int(part)]
+            except ValueError:
+                bad(f"invalid port {part!r}")
+            if not 1 <= candidates[0] <= 65535:
+                bad(f"port {candidates[0]} outside 1..65535")
+        for cand in candidates:
+            if cand not in seen:
+                seen.add(cand)
+                ports.append(cand)
+    if not ports:
+        bad("no ports configured")
+    return ports
+
+
+def _configured_ports():
+    spec = os.environ.get("AGENT_MONITOR_PORTS")
+    if spec is None:
+        spec = "8765-8775"
+    return _parse_ports(spec), spec
+
+
+def _parse_port_arg(argv):
+    """Return (requested_port_or_None, remaining_args) for an optional --port N."""
+    rest = []
+    port = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--port":
+            if i + 1 >= len(argv):
+                state.die("--port needs a port number")
+            port = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--port="):
+            port = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return port, rest
+
+
+def _ensure_server(restart=False, exclude_batch=None, request_port=None):
+    ports, spec = _configured_ports()
+    requested = None
+    if request_port is not None:
+        try:
+            requested = int(request_port)
+        except (TypeError, ValueError):
+            state.die(f"--port needs an integer, got {request_port!r}")
+        if requested not in ports:
+            state.die(f"--port {requested} not in configured ports {spec}")
     port_file = state.ROOT / "port"
     ensure_links()
 
@@ -352,23 +430,31 @@ def _ensure_server(restart=False, exclude_batch=None):
     if not restart and port_file.exists():
         try:
             cand = int(port_file.read_text().strip())
-            if listening(cand):
-                port = cand
         except ValueError:
-            pass
+            cand = None
+        if cand is not None and cand in ports and listening(cand) and (
+            requested is None or cand == requested
+        ):
+            port = cand
+    if port is None and requested is not None and not restart and listening(requested):
+        port = requested
     if port is None:
         preferred = []
-        if port_file.exists():
+        if requested is not None:
+            preferred.append(requested)
+        elif port_file.exists():
             try:
-                preferred.append(int(port_file.read_text().strip()))
+                cand = int(port_file.read_text().strip())
+                if cand in ports:
+                    preferred.append(cand)
             except ValueError:
                 pass
-        for cand in preferred + [p for p in range(8765, 8776) if p not in preferred]:
+        for cand in preferred + [p for p in ports if p not in preferred]:
             if not listening(cand):
                 port = cand
                 break
         if port is None:
-            state.die("no free port in 8765-8775")
+            state.die(f"no free port in {spec}")
         port_file.write_text(str(port) + "\n")
         env = dict(os.environ)
         env["AGENT_MONITOR_DIR"] = str(state.ROOT)
@@ -389,20 +475,24 @@ def _ensure_server(restart=False, exclude_batch=None):
             time.sleep(0.1)
         else:
             state.die("server did not start")
+    if not port_file.exists() or port_file.read_text().strip() != str(port):
+        port_file.write_text(str(port) + "\n")
     return port
 
 
 def cmd_serve(a):
+    port, a = _parse_port_arg(a)
     restart = "--restart" in a
     rest = [x for x in a if x != "--restart"]
     batch = rest[0] if rest and not rest[0].startswith("-") else state.current_batch()
-    port = _ensure_server(restart=restart, exclude_batch=batch)
+    port = _ensure_server(restart=restart, exclude_batch=batch, request_port=port)
     print(f"http://127.0.0.1:{port}/?batch={batch}")
 
 
 def cmd_monitor(a):
+    port, a = _parse_port_arg(a)
     restart = "--restart" in a
     state.lock()
     state.rebuild_index()
-    port = _ensure_server(restart=restart)
+    port = _ensure_server(restart=restart, request_port=port)
     print(f"http://127.0.0.1:{port}/")

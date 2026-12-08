@@ -1,5 +1,6 @@
 import ast
 import gzip
+import io
 import json
 import os
 import pathlib
@@ -2100,6 +2101,181 @@ class AgentMonitorTest(unittest.TestCase):
         fake_proc.read_bytes.return_value = b"/usr/bin/python3\x00-m\x00http.server\x008000\x00"
         with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
             self.assertFalse(server._is_board_pid(99999))
+
+    def test_ensure_server_configured_ports_and_port_arg(self):
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from agent_monitor import server, state
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            code_dir = root / "code"
+            code_dir.mkdir()
+            spawned = []
+            busy = set()
+
+            class _FakeSocket:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def settimeout(self, _t):
+                    pass
+
+                def connect_ex(self, addr):
+                    return 0 if addr[1] in busy else 1
+
+            def _fake_popen(cmd, **_kwargs):
+                spawned.append(cmd)
+                busy.add(int(cmd[-1]))
+                return mock.MagicMock()
+
+            def _env(env_ports):
+                env = {k: v for k, v in os.environ.items() if k != "AGENT_MONITOR_PORTS"}
+                if env_ports is not None:
+                    env["AGENT_MONITOR_PORTS"] = env_ports
+                return env
+
+            def _run(root_name, env_ports, port_file=None, busy_ports=(), request_port=None):
+                sroot = root / root_name
+                sroot.mkdir()
+                if port_file is not None:
+                    (sroot / "port").write_text(f"{port_file}\n")
+                busy.clear()
+                busy.update(busy_ports)
+                spawned.clear()
+                with mock.patch.dict(os.environ, _env(env_ports), clear=True), \
+                     mock.patch.object(state, "ROOT", sroot), \
+                     mock.patch.object(state, "CODE_DIR", code_dir), \
+                     mock.patch.object(server, "ensure_links"), \
+                     mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                     mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen):
+                    return server._ensure_server(request_port=request_port), sroot
+
+            def _run_die(root_name, env_ports, busy_ports=(), request_port=None):
+                sroot = root / root_name
+                sroot.mkdir()
+                busy.clear()
+                busy.update(busy_ports)
+                spawned.clear()
+                buf = io.StringIO()
+                with mock.patch.dict(os.environ, _env(env_ports), clear=True), \
+                     mock.patch.object(state, "ROOT", sroot), \
+                     mock.patch.object(state, "CODE_DIR", code_dir), \
+                     mock.patch.object(server, "ensure_links"), \
+                     mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                     mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen), \
+                     mock.patch.object(sys, "stderr", buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        server._ensure_server(request_port=request_port)
+                return cm.exception.code, buf.getvalue(), list(spawned)
+
+            # Parser accepts single ports, comma lists, and inclusive ranges.
+            with mock.patch.dict(os.environ, _env(None), clear=True):
+                self.assertEqual(server._configured_ports(), (list(range(8765, 8776)), "8765-8775"))
+            with mock.patch.dict(os.environ, _env("9000"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000], "9000"))
+            with mock.patch.dict(os.environ, _env("9000, 9100"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000, 9100], "9000, 9100"))
+            with mock.patch.dict(os.environ, _env("9000-9002"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000, 9001, 9002], "9000-9002"))
+
+            # Malformed/out-of-range/descending specs die with exit 2 before spawning.
+            for i, bad in enumerate(
+                ("", "abc", "0", "70000", "9000-", "-5", "9010-9000", "9000,,9100", "9000-abc", "9000-70000")
+            ):
+                code, err, procs = _run_die(f"bad{i}", bad)
+                self.assertEqual(code, 2, bad)
+                self.assertIn("invalid AGENT_MONITOR_PORTS", err, bad)
+                self.assertEqual(procs, [], bad)
+
+            # Fresh search uses the configured set and writes the port file.
+            port, sroot = _run("single", "9000")
+            self.assertEqual(port, 9000)
+            self.assertEqual(spawned[-1][-1], "9000")
+            self.assertEqual((sroot / "port").read_text().strip(), "9000")
+
+            port, _ = _run("list", "9000,9100", busy_ports=(9000,))
+            self.assertEqual(port, 9100)
+            self.assertEqual(spawned[-1][-1], "9100")
+
+            # port-file reuse only applies inside the configured set.
+            port, _ = _run("reuse", "9000,9100", port_file=9100, busy_ports=(9100,))
+            self.assertEqual(port, 9100)
+            self.assertEqual(spawned, [])
+
+            port, _ = _run("stale", "9000,9100", port_file=9999, busy_ports=(9999,))
+            self.assertEqual(port, 9000)
+            self.assertEqual(spawned[-1][-1], "9000")
+
+            # --port inside the configured set is honoured; outside it dies.
+            port, sroot = _run("req", "9000-9010", request_port=9005)
+            self.assertEqual(port, 9005)
+            self.assertEqual(spawned[-1][-1], "9005")
+            self.assertEqual((sroot / "port").read_text().strip(), "9005")
+
+            code, err, procs = _run_die("reqbad", "9000-9010", request_port=9200)
+            self.assertEqual(code, 2)
+            self.assertIn("--port 9200 not in configured ports 9000-9010", err)
+            self.assertEqual(procs, [])
+            code, err, procs = _run_die("reqint", "9000-9010", request_port="abc")
+            self.assertEqual(code, 2)
+            self.assertIn("--port needs an integer", err)
+            self.assertEqual(procs, [])
+
+            # Default range retains the historical failure message.
+            code, err, procs = _run_die("nofree", None, busy_ports=range(8765, 8776))
+            self.assertEqual(code, 2)
+            self.assertIn("no free port in 8765-8775", err)
+            self.assertEqual(procs, [])
+
+            # Argument extraction and serve/monitor wiring.
+            self.assertEqual(server._parse_port_arg(["--port", "9000", "b"]), ("9000", ["b"]))
+            self.assertEqual(server._parse_port_arg(["b", "--port=9000"]), ("9000", ["b"]))
+            self.assertEqual(server._parse_port_arg([]), (None, []))
+            with mock.patch.object(sys, "stderr", io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    server._parse_port_arg(["--port"])
+
+            def _serve_patches(sroot):
+                return (
+                    mock.patch.dict(os.environ, _env("9000-9010"), clear=True),
+                    mock.patch.object(state, "ROOT", sroot),
+                    mock.patch.object(state, "CODE_DIR", code_dir),
+                    mock.patch.object(server, "ensure_links"),
+                    mock.patch.object(server.socket, "socket", side_effect=_FakeSocket),
+                    mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen),
+                )
+
+            sroot = root / "serve"
+            sroot.mkdir()
+            busy.clear()
+            spawned.clear()
+            serve_patches = _serve_patches(sroot)
+            with serve_patches[0], serve_patches[1], serve_patches[2], \
+                 serve_patches[3], serve_patches[4], serve_patches[5], \
+                 mock.patch.object(state, "current_batch", return_value="b1"), \
+                 mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                server.cmd_serve(["--port", "9005"])
+            self.assertIn("http://127.0.0.1:9005/?batch=b1", out.getvalue())
+
+            sroot = root / "monitor"
+            sroot.mkdir()
+            busy.clear()
+            spawned.clear()
+            with mock.patch.dict(os.environ, _env("9000-9010"), clear=True), \
+                 mock.patch.object(state, "ROOT", sroot), \
+                 mock.patch.object(state, "CODE_DIR", code_dir), \
+                 mock.patch.object(server, "ensure_links"), \
+                 mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                 mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen), \
+                 mock.patch.object(state, "lock"), \
+                 mock.patch.object(state, "rebuild_index"), \
+                 mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                server.cmd_monitor(["--port", "9005"])
+            self.assertIn("http://127.0.0.1:9005/", out.getvalue())
 
     def _make_git_repo(self):
         repo = self.ws / "repo"

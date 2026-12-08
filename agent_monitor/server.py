@@ -14,7 +14,8 @@ import sys
 import time
 import urllib.parse
 
-from . import health, profile, state
+from . import health, profile, state, watcher_ctl
+from .ports import _configured_ports, _parse_port_arg
 
 STATIC_ASSETS = frozenset({
     "index.html",
@@ -48,6 +49,8 @@ SECRET_NAME_PATTERNS = (
 
 def ensure_links():
     """Expose briefs and worktrees inside the served tree."""
+    watcher_ctl.ensure_repo_links(state.ROOT)
+
     def link(name, src):
         link_path = state.ROOT / name
         try:
@@ -300,6 +303,7 @@ def cmd_stop(_a):
         print("stopped board server")
     else:
         print("no tracked board server running")
+    print(watcher_ctl.watcher_summary(state.ROOT))
 
 
 def cmd_httpd(a):
@@ -328,75 +332,6 @@ def cmd_httpd(a):
                 state.PID_FILE.unlink()
         except OSError:
             pass
-
-
-def _parse_ports(spec):
-    """Parse AGENT_MONITOR_PORTS: a single port, comma list, or inclusive range."""
-    ports = []
-    seen = set()
-
-    def bad(reason):
-        state.die(f"invalid AGENT_MONITOR_PORTS {spec!r}: {reason}")
-
-    for raw in spec.split(","):
-        part = raw.strip()
-        if not part:
-            bad("empty entry")
-        if "-" in part:
-            lo_s, _, hi_s = part.partition("-")
-            lo_s, hi_s = lo_s.strip(), hi_s.strip()
-            try:
-                lo, hi = int(lo_s), int(hi_s)
-            except ValueError:
-                bad(f"malformed range {part!r}")
-            if lo > hi:
-                bad(f"descending range {part!r}")
-            if lo < 1 or hi > 65535:
-                bad(f"range {part!r} outside 1..65535")
-            candidates = range(lo, hi + 1)
-        else:
-            try:
-                candidates = [int(part)]
-            except ValueError:
-                bad(f"invalid port {part!r}")
-            if not 1 <= candidates[0] <= 65535:
-                bad(f"port {candidates[0]} outside 1..65535")
-        for cand in candidates:
-            if cand not in seen:
-                seen.add(cand)
-                ports.append(cand)
-    if not ports:
-        bad("no ports configured")
-    return ports
-
-
-def _configured_ports():
-    spec = os.environ.get("AGENT_MONITOR_PORTS")
-    if spec is None:
-        spec = "8765-8775"
-    return _parse_ports(spec), spec
-
-
-def _parse_port_arg(argv):
-    """Return (requested_port_or_None, remaining_args) for an optional --port N."""
-    rest = []
-    port = None
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--port":
-            if i + 1 >= len(argv):
-                state.die("--port needs a port number")
-            port = argv[i + 1]
-            i += 2
-            continue
-        if arg.startswith("--port="):
-            port = arg.split("=", 1)[1]
-            i += 1
-            continue
-        rest.append(arg)
-        i += 1
-    return port, rest
 
 
 def _ensure_server(restart=False, exclude_batch=None, request_port=None):
@@ -481,18 +416,25 @@ def _ensure_server(restart=False, exclude_batch=None, request_port=None):
 
 
 def cmd_serve(a):
-    port, a = _parse_port_arg(a)
-    restart = "--restart" in a
-    rest = [x for x in a if x != "--restart"]
+    rest, opted_out = watcher_ctl.split_no_watcher(a)
+    port_arg, rest = _parse_port_arg(rest)
+    restart = "--restart" in rest
+    rest = [x for x in rest if x != "--restart"]
     batch = rest[0] if rest and not rest[0].startswith("-") else state.current_batch()
-    port = _ensure_server(restart=restart, exclude_batch=batch, request_port=port)
+    port = _ensure_server(restart=restart, exclude_batch=batch, request_port=port_arg)
+    if not watcher_ctl.disabled(opted_out=opted_out):
+        watcher_ctl.ensure_watcher(state.ROOT)
     print(f"http://127.0.0.1:{port}/?batch={batch}")
 
 
 def cmd_monitor(a):
-    port, a = _parse_port_arg(a)
-    restart = "--restart" in a
+    rest, opted_out = watcher_ctl.split_no_watcher(a)
+    port_arg, rest = _parse_port_arg(rest)
+    restart = "--restart" in rest
+    rest = [x for x in rest if x != "--restart"]
     state.lock()
     state.rebuild_index()
-    port = _ensure_server(restart=restart, request_port=port)
+    port = _ensure_server(restart=restart, request_port=port_arg)
+    if not watcher_ctl.disabled(opted_out=opted_out):
+        watcher_ctl.ensure_watcher(state.ROOT)
     print(f"http://127.0.0.1:{port}/")

@@ -6,7 +6,7 @@ import shutil
 import sys
 import time
 
-from . import alerts, profile, state, telemetry
+from . import alerts, profile, state, telemetry, watcher_ctl
 
 INIT_FLAGS = frozenset({"batch", "repo", "base", "repos", "lanes", "kind", "title", "budget", "budget_cost"})
 INIT_USAGE = ('[--batch B] [--repo R] [--base S] [--repos "r=br@sha"] [--lanes "..."] '
@@ -126,7 +126,7 @@ def cmd_init(a):
     state.bind(batch)
     # save() already refreshed the row; rebind so its lead_sessions reflects bindings()
     state.rebuild_index()
-    print(f"board {batch}: {len(lanes)} lanes ({kind})")
+    watcher_ctl.finish_init(batch, len(lanes), kind)
 
 
 def _register_single_lane(kind, opts):

@@ -8,10 +8,12 @@ inspects matching child sessions in ~/.local/share/opencode/opencode.db
 the session-locked `board pulse` CLI.
 
 Usage:
-  opencode_watcher.py start  [--board PATH] [--db PATH] [--interval SEC]
-  opencode_watcher.py stop   [--board PATH]
-  opencode_watcher.py status [--board PATH]
-  opencode_watcher.py run    [--once] [--board PATH] [--db PATH] [--interval SEC]
+  opencode_watcher.py start  [--board PATH]... [--db PATH] [--interval SEC]
+                             [--idle-exit-after SEC] [--until-empty]
+  opencode_watcher.py stop   [--board PATH]...
+  opencode_watcher.py status [--board PATH]...
+  opencode_watcher.py run    [--once] [--board PATH]... [--db PATH] [--interval SEC]
+                             [--idle-exit-after SEC] [--until-empty]
 """
 import json
 import pathlib
@@ -390,43 +392,71 @@ def parse_common(args):
     return opts
 
 
+def _resolve_pairs(opts):
+    pairs, warnings = _common.resolve_boards_and_state(opts["boards"], prog=PROG)
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    return pairs
+
+
+def _idle_window(opts):
+    return opts["idle_exit_after"] or (120.0 if opts["until_empty"] else 0.0)
+
+
 def cmd_run(args):
     opts = parse_common(args)
-    board_bin, state_dir = resolve_board_and_state(opts["board"])
+    pairs = _resolve_pairs(opts)
     db_path = pathlib.Path(opts["db"]).expanduser()
-    cache = {}
-    usage_cache = {}
+    window = _idle_window(opts)
+    caches = {str(state_dir): ({}, {}) for _, state_dir in pairs}
+
+    def step_fn():
+        counts = {}
+        for board_bin, state_dir in pairs:
+            cache, usage_cache = caches[str(state_dir)]
+            counts[str(state_dir)] = poll_once(
+                board_bin, state_dir, db_path, cache, usage_cache)
+        return counts
+
     if opts["once"]:
-        n = poll_once(board_bin, state_dir, db_path, cache, usage_cache)
-        print(f"updated {n} item(s)")
+        print(f"updated {sum(step_fn().values())} item(s)")
         return
     _common.run_daemon_loop(
-        state_dir, PID_NAME,
-        lambda: poll_once(board_bin, state_dir, db_path, cache, usage_cache),
-        opts["interval"],
+        [state_dir for _, state_dir in pairs], PID_NAME, step_fn, opts["interval"],
+        idle_exit_after=window,
+        live_fn=lambda: sum(_common.count_live_batches(d) for _, d in pairs),
     )
 
 
 def cmd_start(args):
     opts = parse_common(args)
-    board_bin, state_dir = resolve_board_and_state(opts["board"])
+    pairs = _resolve_pairs(opts)
+    window = _idle_window(opts)
+    child_args = []
+    for board_bin, _ in pairs:
+        child_args.extend(["--board", str(board_bin)])
+    child_args.extend(["--db", opts["db"], "--interval", str(opts["interval"])])
+    if window > 0:
+        child_args.extend(["--idle-exit-after", f"{window:g}"])
+    detail = "bound: " + ", ".join(_common.workspace_slug(d) for _, d in pairs)
     _common.start_daemon(
-        __file__, state_dir, PID_NAME, SCRIPT_MARKER, PROG,
-        ["--board", str(board_bin), "--db", opts["db"], "--interval", str(opts["interval"])],
-        subcommand="run",
+        __file__, [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, PROG,
+        child_args, subcommand="run", detail=detail,
     )
 
 
 def cmd_stop(args):
     opts = parse_common(args)
-    _, state_dir = resolve_board_and_state(opts["board"])
-    _common.stop_daemon(state_dir, PID_NAME, SCRIPT_MARKER, PROG, subcommand="run")
+    pairs = _resolve_pairs(opts)
+    _common.stop_daemon(
+        [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, PROG, subcommand="run")
 
 
 def cmd_status(args):
     opts = parse_common(args)
-    _, state_dir = resolve_board_and_state(opts["board"])
-    _common.status_daemon(state_dir, PID_NAME, SCRIPT_MARKER, subcommand="run")
+    pairs = _resolve_pairs(opts)
+    _common.status_daemon(
+        [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, subcommand="run")
 
 
 def main(argv):

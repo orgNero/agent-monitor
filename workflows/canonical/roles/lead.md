@@ -436,6 +436,12 @@ Group successful items by repo. For each repo with at least one item:
    `decisions` from `status.json`, and `$INVARIANTS_DOC` when set. Never paste
    brief bodies into the reviewer prompt. Keep briefs in `<BRIEFS_DIR>` until
    review completes.
+   - Before launching `reviewer`, run
+     `{{WF_CMD}} audit-diff --at <review-path> --range <pinned-sha>..HEAD` (add
+     `--brief <path>` only when the repo carries one item). On exit `1`, paste
+     the exact `VIOLATION:` lines to the operator and stop without launching
+     `reviewer`; on exit `0`, forward nothing — never paste a clean or `--json`
+     report.
    - On `VERDICT: PASS`: mark `AUD` lane `d` (record any `WARN`s in `--note AUD`)
      and continue to Phase 4.
    - On `VERDICT: NEEDS-FIX`: mark `AUD` lane `x` (record blocker summary in

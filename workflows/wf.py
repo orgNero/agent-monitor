@@ -11,6 +11,7 @@ Usage:
     wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
     wf closeout --batch <batch> [--dry-run]
+    wf audit-diff --at <worktree> [--range <base>..HEAD] [--brief <path>] [--json]
     wf issue new --kind <bug|drift|idea> --title "<topic>" [--repo R] [--dry-run|--json]
 
 Exit codes: 0 success, 1 runtime/gate/merge failure, 2 usage/profile/config.
@@ -1109,6 +1110,18 @@ def cmd_closeout(args) -> int:
     return run_closeout(get_profile(), args.batch, args.dry_run)
 
 
+def cmd_audit_diff(args) -> int:
+    workflows = Path(__file__).resolve().parent
+    if str(workflows) not in sys.path:
+        sys.path.insert(0, str(workflows))
+    from audit_diff import AuditError, run_audit
+
+    try:
+        return run_audit(get_profile(), args.at, args.range, args.brief, args.json)
+    except AuditError as exc:
+        raise WfError(str(exc), exc.code)
+
+
 # ---------------------------------------------------------------------------
 # Parser and dispatch
 # ---------------------------------------------------------------------------
@@ -1194,6 +1207,18 @@ def build_parser() -> argparse.ArgumentParser:
     closeout.add_argument("--batch", required=True, help="Batch id under the board root.")
     closeout.add_argument("--dry-run", action="store_true", help="Print the plan and mutate nothing.")
     closeout.set_defaults(func=cmd_closeout)
+
+    audit = sub.add_parser(
+        "audit-diff", help="Fail-only pre-review tripwire; prints nothing when clean."
+    )
+    audit.add_argument("--at", required=True, help="Worktree or repo path to audit.")
+    audit.add_argument(
+        "--range",
+        help="Git range <base>..HEAD; without it only the working-tree check runs.",
+    )
+    audit.add_argument("--brief", help="Brief bounding changed paths (requires --range).")
+    audit.add_argument("--json", action="store_true", help="Machine-readable object only.")
+    audit.set_defaults(func=cmd_audit_diff)
 
     issue = sub.add_parser("issue", help="Scaffold issue notes with profile-driven IDs.")
     issue_sub = issue.add_subparsers(dest="issue_command", required=True)

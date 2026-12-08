@@ -501,6 +501,62 @@ class OpenCodeWatcherTest(unittest.TestCase):
         self.assertEqual(
             child_args2[child_args2.index("--idle-exit-after") + 1], "45")
 
+    def test_schema_drift_is_loud_once_then_quiet_and_shows_in_status(self):
+        batch = "20261203-1600"
+        self._run_board("init", "--batch", batch, "--repo", "app",
+                        "--lanes", "A=BUG-047", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session("ses_impl", "ses_lead", time_busy=now,
+                             time_idle=now - 5000, time_updated=now,
+                             tokens=(10, 2, 0, 0))
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("ALTER TABLE session_v2 RENAME TO session_v2_old")
+        conn.commit()
+        conn.close()
+
+        first = self._run_watcher_once()
+        self.assertIn("drift: sqlite-schema:", first.stderr)
+        self.assertIn("missing table session_v2", first.stderr)
+        drift_file = self.state / ".opencode-watcher.drift.json"
+        doc = json.loads(drift_file.read_text())
+        self.assertEqual(doc["kind"], "sqlite-schema")
+        self.assertGreaterEqual(doc["count"], 1)
+
+        second = self._run_watcher_once()
+        self.assertEqual(second.stderr, "", "cooldown run must stay silent")
+        self.assertIn("updated 0 item(s)", second.stdout)
+
+        status = subprocess.run(
+            [sys.executable, str(WATCHER_BIN), "status", "--board", str(self.board)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn(
+            "drift: sqlite-schema: missing table session_v2", status.stdout)
+
+    def test_added_upstream_column_is_not_drift_and_pulses_continue(self):
+        batch = "20261203-1601"
+        self._run_board("init", "--batch", batch, "--repo", "app",
+                        "--lanes", "A=BUG-048", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session("ses_impl", "ses_lead", time_busy=now,
+                             time_idle=now - 5000, time_updated=now,
+                             tokens=(10, 2, 0, 0))
+        self._insert_part("ses_impl", "tool", {
+            "tool": "shell",
+            "state": {"status": "running", "input": {"command": "pytest -q"}},
+        }, now)
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("ALTER TABLE session_v2 ADD COLUMN upstream_new INTEGER")
+        conn.commit()
+        conn.close()
+
+        r = self._run_watcher_once()
+        self.assertNotIn("drift", r.stderr)
+        self.assertFalse((self.state / ".opencode-watcher.drift.json").exists())
+        self.assertEqual(self._lanes(batch)["A"]["activity"], "running tests")
+
     def test_status_lists_live_targets_and_last_effective_poll(self):
         self._run_board("init", "--batch", "20261203-1500", "--repo", "app",
                         "--lanes", "A=BUG-013", sid="ses_lead")

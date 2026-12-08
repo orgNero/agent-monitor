@@ -23,6 +23,7 @@ if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 
 import _common  # noqa: E402
+import drift  # noqa: E402
 from _common import (  # noqa: E402
     classify_tool,
     collect_targets,
@@ -100,6 +101,7 @@ def parse_session_transcript(path):
     pending_tools = {}
     usage_by_msg = {}
     msg_order = []
+    records = {"total": 0, "recognized": 0}
 
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -113,12 +115,14 @@ def parse_session_transcript(path):
                     continue
                 if not isinstance(entry, dict):
                     continue
+                records["total"] += 1
 
                 ts_ms = parse_timestamp_ms(entry.get("timestamp"), updated_ms)
                 updated_ms = max(updated_ms, ts_ms)
                 etype = (entry.get("type") or "").lower()
 
                 if etype == "assistant":
+                    records["recognized"] += 1
                     if entry.get("isApiErrorMessage"):
                         activity = "session error"
                         is_running = False
@@ -160,6 +164,7 @@ def parse_session_transcript(path):
                         is_running = False
 
                 elif etype == "user":
+                    records["recognized"] += 1
                     msg = entry.get("message")
                     content = msg.get("content") if isinstance(msg, dict) else None
                     if isinstance(content, list):
@@ -181,6 +186,7 @@ def parse_session_transcript(path):
                                 is_running = False
 
                 elif etype == "system":
+                    records["recognized"] += 1
                     subtype = (entry.get("subtype") or "").lower()
                     level = (entry.get("level") or "").lower()
                     if subtype in ("error", "api_error") or level == "error":
@@ -188,6 +194,7 @@ def parse_session_transcript(path):
                         is_running = False
 
                 elif etype == "result":
+                    records["recognized"] += 1
                     pending_tools.clear()
                     if entry.get("is_error") or (entry.get("subtype") or "").lower() == "error":
                         activity = "session error"
@@ -213,6 +220,7 @@ def parse_session_transcript(path):
         "updated_ms": updated_ms,
         "usage": (tot_in, tot_out, tot_cache, tot_reas),
         "metrics": compute_step_metrics(step_pairs),
+        "records": records,
     }
 
 
@@ -255,6 +263,27 @@ def poll_once(board_bin, state_dir, projects_dir, cache, usage_cache=None, file_
         snap = _load_snapshot(projects_dir, sid, path_cache, file_cache)
         if snap is not None:
             snaps[sid] = snap
+
+    reporter = drift.for_state(state_dir, PID_NAME, PROG)
+    reported = False
+    if not projects_dir.is_dir():
+        reporter.report("source-missing", f"store not found: {projects_dir}")
+        reported = True
+    for sid in all_sids:
+        snap = snaps.get(sid)
+        if snap is None:
+            message = reporter.note_missing(sid)
+            if message:
+                reporter.report("transcript-missing", message)
+                reported = True
+            continue
+        reporter.note_found(sid)
+        problem = drift.transcript_drift(snap)
+        if problem:
+            reporter.report("transcript-shape", problem)
+            reported = True
+    if not reported:
+        reporter.ok()
 
     now_mono = time.monotonic()
     sent = 0

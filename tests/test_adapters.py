@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -18,10 +19,13 @@ REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
 ADAPTERS_DIR = REPO_DIR / "adapters"
 COMMON_BIN = ADAPTERS_DIR / "_common.py"
+DRIFT_BIN = ADAPTERS_DIR / "drift.py"
+OPENCODE_WATCHER_BIN = ADAPTERS_DIR / "opencode_watcher.py"
 CLAUDE_WATCHER_BIN = ADAPTERS_DIR / "claude_code_watcher.py"
 CODEX_WATCHER_BIN = ADAPTERS_DIR / "codex_watcher.py"
 ANTIGRAVITY_WATCHER_BIN = ADAPTERS_DIR / "antigravity_watcher.py"
 HOOK_ADAPTER_BIN = ADAPTERS_DIR / "hook_adapter.py"
+FIXTURES_DIR = REPO_DIR / "tests" / "fixtures" / "adapters"
 
 
 def _load_module(name, path):
@@ -1081,6 +1085,310 @@ class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
         )
         self.assertEqual(json.loads(r3.stdout), {})
         self.assertEqual(self._lanes(self.batch)["A"]["activity"], "session aborted")
+
+
+class DriftReporterTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.common = _load_module("adapter_common_for_drift", COMMON_BIN)
+        cls.drift = _load_module("adapter_drift_under_test", DRIFT_BIN)
+
+    def _reporter(self, state_dir, stream=None):
+        clock = {"t": 1_000_000.0}
+        reporter = self.drift.DriftReporter(
+            state_dir, ".test-watcher.pid", "test-watcher",
+            now_fn=lambda: clock["t"], stream=stream,
+        )
+        return reporter, clock
+
+    def test_report_is_rate_limited_per_signature_and_changed_detail_is_loud(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = pathlib.Path(td)
+            out = io.StringIO()
+            reporter, clock = self._reporter(state, stream=out)
+            self.assertTrue(reporter.report("sqlite-schema", "missing table session_v2"))
+            first = out.getvalue()
+            self.assertIn(
+                "test-watcher: drift: sqlite-schema: missing table session_v2", first)
+            self.assertIn("(1x since 0s ago; see ", first)
+            self.assertIn(".test-watcher.drift.json", first)
+
+            clock["t"] += 60
+            self.assertFalse(reporter.report("sqlite-schema", "missing table session_v2"))
+            self.assertEqual(out.getvalue(), first, "cooldown must stay silent")
+
+            self.assertTrue(
+                reporter.report("sqlite-schema", "session_v2 missing column model"))
+            self.assertIn("missing column model", out.getvalue())
+
+            clock["t"] += 601
+            self.assertTrue(
+                reporter.report("sqlite-schema", "session_v2 missing column model"))
+            self.assertIn("(2x since 10m ago", out.getvalue())
+
+    def test_persisted_doc_fields_and_ok_marks_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = pathlib.Path(td)
+            reporter, clock = self._reporter(state, stream=io.StringIO())
+            reporter.report("source-missing", "store not found: /tmp/x")
+            path = state / ".test-watcher.drift.json"
+            doc = json.loads(path.read_text())
+            self.assertEqual(
+                set(doc),
+                {"adapter", "kind", "detail", "first_seen_ms", "last_seen_ms",
+                 "last_ok_ms", "count"},
+            )
+            self.assertEqual(doc["adapter"], "test-watcher")
+            self.assertEqual(doc["kind"], "source-missing")
+            self.assertEqual(doc["count"], 1)
+            self.assertGreater(doc["first_seen_ms"], 0)
+            self.assertEqual(doc["last_ok_ms"], 0)
+
+            clock["t"] += 5
+            reporter.ok()
+            doc2 = json.loads(path.read_text())
+            self.assertGreater(doc2["last_ok_ms"], doc2["last_seen_ms"])
+
+            clean = state / "clean"
+            clean.mkdir()
+            healthy, _ = self._reporter(clean)
+            healthy.ok()
+            self.assertFalse((clean / ".test-watcher.drift.json").exists())
+
+    def test_note_missing_reports_at_exactly_the_miss_threshold(self):
+        with tempfile.TemporaryDirectory() as td:
+            reporter, _ = self._reporter(pathlib.Path(td))
+            for _ in range(self.drift.DRIFT_MISS_POLLS - 1):
+                self.assertIsNone(reporter.note_missing("ses_x"))
+            self.assertEqual(
+                reporter.note_missing("ses_x"),
+                f"no transcript for session ses_x after {self.drift.DRIFT_MISS_POLLS} polls",
+            )
+            reporter.note_found("ses_x")
+            self.assertIsNone(reporter.note_missing("ses_x"))
+
+    def test_for_state_returns_one_reporter_per_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = pathlib.Path(td)
+            first = self.drift.for_state(state, ".p1.pid", "prog-one")
+            self.assertIs(first, self.drift.for_state(state, ".p1.pid", "prog-one"))
+            self.assertIsNot(first, self.drift.for_state(state, ".p2.pid", "prog-one"))
+
+    def test_status_daemon_renders_drift_none_and_drift_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = pathlib.Path(td) / "ws" / ".team-status"
+            state.mkdir(parents=True)
+            (state / "board").write_text("#!/usr/bin/env python3\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(state, ".test-watcher.pid", "test_marker")
+            self.assertIn("drift: none", out.getvalue().splitlines())
+
+            now_ms = int(time.time() * 1000)
+            doc = {
+                "adapter": "test-watcher", "kind": "sqlite-schema",
+                "detail": "missing table session_v2",
+                "first_seen_ms": now_ms - 120000, "last_seen_ms": now_ms - 60000,
+                "last_ok_ms": 0, "count": 3,
+            }
+            (state / ".test-watcher.drift.json").write_text(json.dumps(doc))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(state, ".test-watcher.pid", "test_marker")
+            text = out.getvalue()
+            self.assertIn(
+                "drift: sqlite-schema: missing table session_v2 · 3x · "
+                "first 2m ago · last 1m ago", text)
+            self.assertNotIn("recovered", text)
+
+            doc["last_ok_ms"] = now_ms - 1000
+            (state / ".test-watcher.drift.json").write_text(json.dumps(doc))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(state, ".test-watcher.pid", "test_marker")
+            self.assertIn("recovered 1s ago", out.getvalue())
+
+            (state / ".test-watcher.drift.json").write_text("{not-json")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(state, ".test-watcher.pid", "test_marker")
+            self.assertIn("drift: none", out.getvalue().splitlines())
+
+
+class AdapterContractFixtureTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.manifest = json.loads((FIXTURES_DIR / "manifest.json").read_text())
+        cls.opencode = _load_module("opencode_watcher_for_fixtures", OPENCODE_WATCHER_BIN)
+        cls.modules = {
+            "claude_code": _load_module("claude_watcher_for_fixtures", CLAUDE_WATCHER_BIN),
+            "codex": _load_module("codex_watcher_for_fixtures", CODEX_WATCHER_BIN),
+            "antigravity": _load_module(
+                "antigravity_watcher_for_fixtures", ANTIGRAVITY_WATCHER_BIN),
+        }
+        cls.parsers = {
+            "claude_code": "parse_session_transcript",
+            "codex": "parse_rollout",
+            "antigravity": "parse_transcript",
+        }
+
+    def test_manifest_lists_every_adapter_with_fixture_tier_and_capture(self):
+        self.assertEqual(self.manifest["schema_version"], 1)
+        adapters = self.manifest["adapters"]
+        self.assertEqual(
+            set(adapters), {"opencode", "antigravity", "claude_code", "codex"})
+        for name, meta in adapters.items():
+            self.assertEqual(
+                set(meta),
+                {"fixture", "kind", "harness_version", "captured", "tier"}, name)
+            self.assertTrue((FIXTURES_DIR / meta["fixture"]).is_file(), name)
+            self.assertEqual(meta["captured"], "2026-12-08", name)
+            self.assertIn(meta["tier"], {"dogfooded", "best-effort"}, name)
+            self.assertTrue(meta["harness_version"], name)
+        self.assertEqual(adapters["opencode"]["tier"], "dogfooded")
+        self.assertEqual(adapters["antigravity"]["tier"], "dogfooded")
+        self.assertEqual(adapters["claude_code"]["tier"], "best-effort")
+        self.assertEqual(adapters["codex"]["tier"], "best-effort")
+
+    def test_adapter_contract_fixtures_parse_and_are_version_stamped(self):
+        for name, parser_name in self.parsers.items():
+            meta = self.manifest["adapters"][name]
+            path = FIXTURES_DIR / meta["fixture"]
+            snap = getattr(self.modules[name], parser_name)(path)
+            self.assertIsNotNone(snap, name)
+            self.assertNotEqual(snap["activity"], "starting", name)
+            self.assertNotEqual(tuple(snap["usage"]), (0, 0, 0, 0), name)
+            line_count = sum(
+                1 for line in path.read_text().splitlines() if line.strip())
+            self.assertEqual(snap["records"]["total"], line_count, name)
+            self.assertGreater(snap["records"]["recognized"], 0, name)
+
+    def test_opencode_schema_fixture_matches_required_tables(self):
+        doc = json.loads((FIXTURES_DIR / "opencode_schema.json").read_text())
+        self.assertEqual(doc["harness"], "opencode")
+        self.assertEqual(
+            doc["harness_version"],
+            self.manifest["adapters"]["opencode"]["harness_version"])
+        self.assertEqual(doc["captured"], "2026-12-08")
+        self.assertTrue(doc["upstream_columns_ignored"])
+        self.assertEqual(
+            {table: tuple(columns) for table, columns in doc["tables"].items()},
+            {table: tuple(columns)
+             for table, columns in self.opencode.REQUIRED_TABLES.items()},
+        )
+        self.assertEqual(len(doc["tables"]["session_v2"]), 12)
+        self.assertEqual(len(doc["tables"]["session_part"]), 5)
+        self.assertEqual(len(doc["tables"]["session_message"]), 4)
+
+    def test_readme_tier_matrix_lists_every_adapter_with_tier(self):
+        text = (REPO_DIR / "README.md").read_text()
+        start = "<!-- adapter-tier-matrix:start -->"
+        end = "<!-- adapter-tier-matrix:end -->"
+        self.assertIn(start, text)
+        self.assertIn(end, text)
+        block = text.split(start, 1)[1].split(end, 1)[0]
+        for rel in (
+            "adapters/hook_adapter.py",
+            "adapters/opencode_watcher.py",
+            "adapters/antigravity_watcher.py",
+            "adapters/claude_code_watcher.py",
+            "adapters/codex_watcher.py",
+        ):
+            self.assertIn(rel, block)
+        for tier in ("Preferred", "Dogfooded daily", "Best-effort (unverified)"):
+            self.assertIn(tier, block)
+        self.assertIn("drift: none", text)
+        self.assertIn(
+            self.manifest["adapters"]["opencode"]["harness_version"], block)
+
+
+class AdapterJsonlDriftTest(_BoardFixtureMixin, unittest.TestCase):
+    def setUp(self):
+        self._setup_board()
+        self.drift = _load_module("adapter_drift_for_jsonl_e2e", DRIFT_BIN)
+        self.drift._REGISTRY.clear()
+
+    def tearDown(self):
+        self._teardown_board()
+
+    def _record_lane(self, batch, sid, item="BUG-047"):
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app", "--lanes", f"A={item}",
+            sid_env={"AGENT_MONITOR_SESSION_ID": "lead_e2e"},
+        )
+        self._run_board(
+            "A=r", "--session", "A", sid,
+            sid_env={"AGENT_MONITOR_SESSION_ID": "lead_e2e"},
+        )
+
+    def _store_paths(self, sid):
+        claude = self.ws / "claude_projects"
+        codex = self.ws / "codex_sessions" / "2026" / "12" / "08"
+        anti = self.ws / "antigravity_brain"
+        return {
+            "claude_code": (claude, claude / f"{sid}.jsonl"),
+            "codex": (codex, codex / f"rollout-{sid}.jsonl"),
+            "antigravity": (
+                anti, anti / sid / ".system_generated" / "logs" / "transcript.jsonl"),
+        }
+
+    def test_unknown_transcript_shapes_drift_and_fixture_controls_stay_quiet(self):
+        bins = {
+            "claude_code": CLAUDE_WATCHER_BIN,
+            "codex": CODEX_WATCHER_BIN,
+            "antigravity": ANTIGRAVITY_WATCHER_BIN,
+        }
+        fixtures = {
+            "claude_code": FIXTURES_DIR / "claude_code_transcript.jsonl",
+            "codex": FIXTURES_DIR / "codex_rollout.jsonl",
+            "antigravity": FIXTURES_DIR / "antigravity_transcript.jsonl",
+        }
+        for idx, name in enumerate(sorted(bins)):
+            with self.subTest(adapter=name):
+                self.drift._REGISTRY.clear()
+                module = _load_module(f"jsonl_e2e_{name}", bins[name])
+                sid = f"ses_{name}_fixture"
+                store, path = self._store_paths(sid)[name]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    "\n".join('{"type": "assistant_v2"}' for _ in range(24)) + "\n")
+                self._record_lane(f"20261208-19{idx:02d}", sid, item=f"BUG-{470 + idx}")
+
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    module.poll_once(self.board, self.state, store, {}, {}, {})
+                text = err.getvalue()
+                self.assertIn("drift: transcript-shape:", text)
+                self.assertIn("unrecognized transcript record types (24 records)", text)
+
+                lines = [
+                    line for line in fixtures[name].read_text().splitlines()
+                    if line.strip()
+                ]
+                path.write_text(
+                    "\n".join(lines[i % len(lines)] for i in range(24)) + "\n")
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    module.poll_once(self.board, self.state, store, {}, {}, {})
+                self.assertEqual(err.getvalue(), "", f"{name} control must stay quiet")
+
+    def test_transcript_missing_reports_once_after_thirty_polls(self):
+        module = _load_module("claude_watcher_missing_e2e", CLAUDE_WATCHER_BIN)
+        sid = "ses_absent"
+        self._record_lane("20261208-1950", sid)
+        store = self.ws / "claude_projects"
+        store.mkdir()
+        err = io.StringIO()
+        for _ in range(self.drift.DRIFT_MISS_POLLS):
+            with contextlib.redirect_stderr(err):
+                module.poll_once(self.board, self.state, store, {}, {}, {})
+        text = err.getvalue()
+        self.assertEqual(
+            text.count(
+                f"drift: transcript-missing: no transcript for session {sid} "), 1)
+        self.assertIn(
+            f"no transcript for session {sid} after "
+            f"{self.drift.DRIFT_MISS_POLLS} polls", text)
 
 
 if __name__ == "__main__":

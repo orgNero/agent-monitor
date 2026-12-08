@@ -24,6 +24,7 @@ import {
   readyToMergeLanes,
   renderAlertRecords,
   renderAlerts,
+  renderCollectorBanner,
   renderDecisions,
   renderHealth,
   renderNotes,
@@ -110,9 +111,16 @@ function tickAges() {
   });
 }
 
+function paintCollector(health) {
+  const el = document.getElementById('collector');
+  if (!el) return;
+  el.innerHTML = renderCollectorBanner(health);
+}
+
 function initSingleBatch(batch) {
   document.getElementById('nav-all').style.display = '';
   document.getElementById('root').innerHTML = `
+<div id="collector"></div>
 <div class="wrap">
 <table>
 <thead><tr><th>#</th><th>Items</th><th>State</th><th>Brief</th><th>Branch</th><th>Worktree</th><th>Evidence</th><th>Note</th><th title="input / output tokens">Tokens</th><th>Session</th></tr></thead>
@@ -135,7 +143,7 @@ function initSingleBatch(batch) {
 <ul id="notes"><li class="dim">none recorded</li></ul>
 </div>`;
 
-  let lastRaw = '', lastTs = 0, lastState = null, lastMulti = false;
+  let lastRaw = '', lastTs = 0, lastState = null, lastMulti = false, lastHealth = null;
   function renderSingle() {
     if (!lastState) return;
     document.getElementById('rows').innerHTML = laneTableRows(lastState, lastMulti, '', openLanes);
@@ -148,6 +156,13 @@ function initSingleBatch(batch) {
   rerender = renderSingle;
 
   async function tick() {
+    try {
+      const hr = await fetch('/health.json?t=' + Date.now(), { cache: 'no-store' });
+      if (hr.ok) {
+        lastHealth = await hr.json();
+        paintCollector(lastHealth);
+      }
+    } catch (_) {}
     let raw, s;
     try {
       const r = await fetch(batch + '/status.json?t=' + Date.now(), { cache: 'no-store' });
@@ -207,6 +222,7 @@ function initMonitor() {
   <div class="filters" role="group" aria-label="View">${VIEW_VALUES.map(v => `<button class="flt${viewMode === v ? ' on' : ''}" data-view-filter="${v}">${VIEW_LABELS[v]}</button>`).join('')}</div>
 </div>
 <div id="kpi" class="kpi"></div>
+<div id="collector"></div>
 <div id="alerts"></div>
 <div id="health"></div>
 <div id="sections"></div>`;
@@ -405,6 +421,7 @@ function initMonitor() {
       idx = await r.json();
     } catch (_) {
       lastHealth = await healthReq;
+      paintCollector(lastHealth);
       paintHealth(Date.now());
       document.getElementById('meta').innerHTML = '<span class="stale">no batches.json — run `.team-status/board index`</span>';
       document.getElementById('age').textContent = '';
@@ -413,6 +430,7 @@ function initMonitor() {
     configureThresholds(idx.thresholds);
     lastIndex = idx;
     lastHealth = await healthReq;
+    paintCollector(lastHealth);
     const batches = idx.batches || [];
     const now = Date.now();
     const toFetch = batches.filter(b => {

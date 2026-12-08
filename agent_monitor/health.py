@@ -23,6 +23,12 @@ WATCHERS = (
     (".hook-adapter.pid", "hook-adapter", "hook_adapter", "serve"),
 )
 
+# A running watcher whose last poll is older than this is treated as wedged.
+COLLECTOR_STALE_MS = 60_000
+# Lane states that produce activity; a running lane with no recorded session is
+# invisible to every session-keyed watcher.
+RUNNING_LANE_STATES = frozenset({"r", "v"})
+
 HEALTH_USAGE = "[--json]"
 
 
@@ -158,12 +164,106 @@ def _links_section():
     return out
 
 
+def collector_status(watchers=None):
+    """Synthesize the collector verdict shared by `board health`, serve, and the UI.
+
+    Path-free and never raises: every part degrades to a neutral value. `state`
+    is `idle` (nobody needed), `off` (no watcher runs), `stale` (a watcher runs
+    but has not polled recently), or `on`. `unbound` names running lanes that no
+    watcher can see because they recorded no session ID.
+    """
+    out = {
+        "state": "off",
+        "running": [],
+        "last_poll_ms": None,
+        "live_batches": 0,
+        "live_lanes": 0,
+        "unbound": [],
+        "unbound_count": 0,
+        "fix": "",
+    }
+    try:
+        if watchers is None:
+            watchers = _watchers_section()
+        running = [w for w in watchers if w.get("running")]
+        out["running"] = [w.get("name") or "watcher" for w in running]
+        polls = [w.get("last_poll_ms") for w in running if w.get("last_poll_ms")]
+        if polls:
+            out["last_poll_ms"] = max(polls)
+    except Exception:
+        pass
+    try:
+        now_ms = int(time.time() * 1000)
+        live_batches = [
+            (bid, doc) for bid, doc in state.iter_batches() if state.is_live_batch(doc, now_ms)
+        ]
+        out["live_batches"] = len(live_batches)
+        lanes = 0
+        unbound = []
+        unbound_count = 0
+        for bid, doc in live_batches:
+            for lane in doc.get("lanes") or []:
+                if not isinstance(lane, dict):
+                    continue
+                if lane.get("state") in state.TERMINAL_STATES:
+                    continue
+                lanes += 1
+                if lane.get("state") not in RUNNING_LANE_STATES:
+                    continue
+                if lane.get("session"):
+                    continue
+                if any(
+                    isinstance(ev, dict)
+                    and isinstance(ev.get("changes"), dict)
+                    and ev["changes"].get("session")
+                    for ev in lane.get("history") or []
+                ):
+                    continue
+                unbound_count += 1
+                if len(unbound) < 8:
+                    unbound.append({"batch": bid, "lane": lane.get("id") or "?"})
+        out["live_lanes"] = lanes
+        out["unbound"] = unbound
+        out["unbound_count"] = unbound_count
+    except Exception:
+        pass
+    try:
+        running = bool(out["running"])
+        if not running and out["live_batches"] == 0:
+            out["state"] = "idle"
+        elif not running:
+            out["state"] = "off"
+        elif out["last_poll_ms"] is not None and (
+            int(time.time() * 1000) - out["last_poll_ms"] > COLLECTOR_STALE_MS
+        ):
+            out["state"] = "stale"
+        else:
+            out["state"] = "on"
+        if out["state"] == "off":
+            out["fix"] = "adapters/opencode_watcher.py start --board .team-status/board"
+        elif out["state"] == "stale":
+            out["fix"] = (
+                "adapters/opencode_watcher.py stop --board .team-status/board && "
+                "adapters/opencode_watcher.py start --board .team-status/board"
+            )
+        elif out["unbound_count"] > 0:
+            first = out["unbound"][0]
+            out["fix"] = (
+                f"board --batch {first['batch']} --session {first['lane']} <child-session-id>"
+            )
+    except Exception:
+        pass
+    return out
+
+
 def collect():
     """Synthesize the full health payload; never raises (each section degrades)."""
+    watchers = _watchers_section()
     return {
         "ts": int(time.time() * 1000),
         "server": _server_section(),
-        "watchers": _watchers_section(),
+        "watchers": watchers,
+        "collector": collector_status(watchers),
         "lock": _lock_section(),
         "state": _state_section(),
         "links": _links_section(),
@@ -213,6 +313,32 @@ def _human_lines(h):
         else:
             link_parts.append(f"{name} missing")
     lines.append("links: " + ", ".join(link_parts))
+    col = h.get("collector") or {}
+    cstate = str(col.get("state") or "unknown").upper()
+    detail = []
+    running = col.get("running") or []
+    if running:
+        detail.append(", ".join(str(name) for name in running))
+        if col.get("last_poll_ms") is not None:
+            detail.append("last poll " + _fmt_age(col["last_poll_ms"], h["ts"]))
+    else:
+        live = col.get("live_batches") or 0
+        if live:
+            noun = "batch" if live == 1 else "batches"
+            detail.append(f"no harness watcher running, {live} live {noun} will not update")
+        else:
+            detail.append("no harness watcher running")
+    lines.append(f"collector: {cstate}" + (f" ({'; '.join(detail)})" if detail else ""))
+    fix = col.get("fix") or ""
+    if fix:
+        unbound = col.get("unbound") or []
+        extra = ""
+        if unbound:
+            pairs = ", ".join(f"{u.get('batch')}/{u.get('lane')}" for u in unbound)
+            hidden = (col.get("unbound_count") or 0) - len(unbound)
+            more = f" (+{hidden} more)" if hidden > 0 else ""
+            extra = f"unbound lane(s): {pairs}{more} — "
+        lines.append(f"  ACTION: {extra}{fix}")
     return lines
 
 

@@ -366,13 +366,19 @@ def cmd_use(a):
     state.rebuild_index()
     modes.finish("use", f"bound to {batch}", {"batch": batch})
 
-
-def cmd_index(_a):
-    state.lock()
-    payload = state.rebuild_index()
+def cmd_index(a):
+    if a not in ([], ["--if-stale"]):
+        state.die(f"bad index argument {' '.join(a)}; use [--if-stale]")
+    if a:
+        payload = state.refresh_index_if_stale()
+        if payload is None:
+            modes.finish("index", "index fresh or no live batch — nothing written", {"batches": 0})
+            return
+    else:
+        state.lock()
+        payload = state.rebuild_index()
     modes.finish("index", f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}",
                  {"batches": len(payload["batches"])})
-
 
 def cmd_gc(a):
     opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, defaults={"older_than": "7"})

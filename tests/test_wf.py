@@ -1,6 +1,7 @@
 """Tests for workflows/wf.py (stdlib only, no live services)."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -18,6 +19,7 @@ BOARD = REPO_DIR / "board"
 # In-process import for unit-level helpers (the CLI itself stays subprocess-only).
 if str(REPO_DIR / "workflows") not in sys.path:
     sys.path.insert(0, str(REPO_DIR / "workflows"))
+import closeout  # noqa: E402
 import wf as wf_module  # noqa: E402
 import audit_diff  # noqa: E402
 import handoff  # noqa: E402
@@ -997,6 +999,110 @@ class CloseoutTest(WfFixture):
         note = self.write_note("BUG-1", body="No frontmatter here.\n", frontmatter=False)
         proc = self.run_wf("closeout", "--batch", "b", expect=1)
         self.assertIn("ERROR: BUG-1 code=note-no-frontmatter", proc.stdout)
+
+    # ------------------------------------------------------------------
+    # BUG-017: archive safety (no overwrite, cross-device, pointer truth)
+    # ------------------------------------------------------------------
+
+    def test_duplicate_basenames_in_one_item_collide(self):
+        self.write_profile()
+        self.init_batch(lanes="C=BUG-1; D=BUG-1; AUD=audit")
+        src_c = self.write_brief("a/same.md", "from c\n")
+        src_d = self.write_brief("b/same.md", "from d\n")
+        self.run_board("--batch", "b", "--brief", "C", str(src_c), expect=0)
+        self.run_board("--batch", "b", "--brief", "D", str(src_d), expect=0)
+        self.write_closeout("C")
+        self.write_closeout("D")
+        self.set_lane("C", state="e", branch="team/b/C", evidence=self.base_sha)
+        self.set_lane("D", state="e", branch="team/b/D", evidence=self.base_sha)
+        self.set_lane("AUD", state="d")
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=1)
+        self.assertIn("ERROR: D code=archive-collision", proc.stdout)
+        self.assertIn("also planned for lane C", proc.stdout)
+        self.assertFalse((self.ws / "prompts" / "_archive").exists())
+        self.assertTrue(src_c.is_file())
+        self.assertTrue(src_d.is_file())
+        self.assertEqual(self.lane_brief("C"), str(src_c))
+        self.assertEqual(self.lane_brief("D"), str(src_d))
+        self.assertEqual(note.read_bytes(), before)
+
+    def test_same_basename_across_items_collides_after_first_archive(self):
+        self.write_profile()
+        self.init_batch(lanes="C=BUG-1; D=BUG-2; AUD=audit")
+        src_c = self.write_brief("a/same.md", "from c\n")
+        src_d = self.write_brief("b/same.md", "from d\n")
+        self.run_board("--batch", "b", "--brief", "C", str(src_c), expect=0)
+        self.run_board("--batch", "b", "--brief", "D", str(src_d), expect=0)
+        self.write_closeout("C")
+        self.write_closeout("D")
+        self.set_lane("C", state="e", branch="team/b/C", evidence=self.base_sha)
+        self.set_lane("D", state="e", branch="team/b/D", evidence=self.base_sha)
+        self.set_lane("AUD", state="d")
+        note_c = self.write_note("BUG-1")
+        note_d = self.write_note("BUG-2")
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=1)
+        self.assertIn("RESOLVE: BUG-1", proc.stdout)
+        self.assertIn("ERROR: D code=archive-collision", proc.stdout)
+        self.assertIn("differs from", proc.stdout)
+        dest = self.archive_path("same.md")
+        self.assertEqual(dest.read_text(encoding="utf-8"), "from c\n")
+        self.assertFalse(src_c.exists())
+        self.assertEqual(self.lane_brief("C"), str(dest))
+        self.assertTrue(src_d.is_file())
+        self.assertEqual(self.lane_brief("D"), str(src_d))
+        self.assertIn("state: resolved", note_c.read_text(encoding="utf-8"))
+        self.assertIn("state: open", note_d.read_text(encoding="utf-8"))
+
+    def test_missing_source_keeps_pointer_and_exits_clean(self):
+        brief = self.prepare()
+        self.resolved_gates()
+        self.write_note("BUG-1")
+        brief.unlink()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("WARN: C code=brief-missing", proc.stdout)
+        self.assertIn("archived=0 board=0", proc.stdout)
+        self.assertEqual(self.lane_brief(), str(brief))
+        self.assertFalse((self.ws / "prompts" / "_archive").exists())
+
+
+class CloseoutArchiveUnitTest(WfFixture):
+    """BUG-017: archive moves never overwrite and survive cross-device copies."""
+
+    def profile(self):
+        return {
+            "workspace": str(self.ws),
+            "briefs": {"archive_dir": str(self.ws / "prompts" / "_archive")},
+        }
+
+    def test_execute_time_race_is_a_collision(self):
+        src = self.write_brief("same.md", "planned bytes\n")
+        plan = closeout.plan_archives(self.profile(), "b", [{"id": "C", "brief": str(src)}])
+        self.assertEqual(len(plan.moves), 1)
+        dest = plan.moves[0].dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("racer bytes\n", encoding="utf-8")
+
+        outcome, detail = closeout.archive_move(plan.moves[0])
+        self.assertEqual(outcome, "error")
+        self.assertIn("code=archive-collision", detail)
+        self.assertEqual(src.read_text(encoding="utf-8"), "planned bytes\n")
+        self.assertEqual(dest.read_text(encoding="utf-8"), "racer bytes\n")
+
+    def test_cross_device_fallback_copies_and_removes_source(self):
+        src = self.write_brief("same.md", "carry me\n")
+        dest = (self.ws / "prompts" / "_archive" / "same.md").resolve()
+        with unittest.mock.patch.object(
+            pathlib.Path, "rename", side_effect=OSError(errno.EXDEV, "cross-device")
+        ):
+            closeout._move_file(src, dest)
+        self.assertFalse(src.exists())
+        self.assertEqual(dest.read_text(encoding="utf-8"), "carry me\n")
+        self.assertEqual(list(dest.parent.glob(".*.part-*")), [])
 
 
 class LinkEnvDegradationTest(unittest.TestCase):

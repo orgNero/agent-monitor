@@ -16,11 +16,14 @@ existing archive entry, and never mutates ``status.json`` directly (only the
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -318,44 +321,136 @@ def brief_source(profile: dict, lane: dict) -> Path | None:
     return _abs(raw, Path(profile["workspace"]))
 
 
-def plan_archives(
-    profile: dict, batch: str, lanes: list[dict]
-) -> tuple[list[tuple[Path, Path]], list[str], list[str]]:
-    """Return (moves, warnings, errors) for one item's owning lanes."""
+@dataclass(frozen=True)
+class ArchiveMove:
+    lane_id: str
+    src: Path
+    dest: Path
+
+
+@dataclass
+class ArchivePlan:
+    moves: list[ArchiveMove] = field(default_factory=list)
+    pointers: dict[str, Path] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _move_file(src: Path, dest: Path) -> None:
+    """Move ``src`` to ``dest``; never replace an existing ``dest``."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        raise FileExistsError(errno.EEXIST, "archive dest exists", str(dest))
+    try:
+        src.rename(dest)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    _copy_across(src, dest)
+
+
+def _copy_across(src: Path, dest: Path) -> None:
+    """Cross-device fallback: copy to a temp sibling, fsync, then ``os.replace``."""
+    tmp = dest.parent / f".{dest.name}.part-{os.getpid()}"
+    try:
+        shutil.copy2(src, tmp)
+        with tmp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        if dest.exists():
+            raise FileExistsError(errno.EEXIST, "archive dest exists", str(dest))
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    src.unlink()
+
+
+def archive_move(move: ArchiveMove) -> tuple[str, str | None]:
+    """Execute one planned move; return (outcome, fully formatted ERROR line)."""
+    try:
+        _move_file(move.src, move.dest)
+    except FileExistsError:
+        try:
+            same = move.dest.read_bytes() == move.src.read_bytes()
+        except OSError as exc:
+            return "error", f"ERROR: {move.lane_id} code=archive-error detail={exc}"
+        if same:
+            return "exists", None
+        return (
+            "error",
+            f"ERROR: {move.lane_id} code=archive-collision "
+            f"detail={move.dest} differs from {move.src}",
+        )
+    except OSError as exc:
+        return "error", f"ERROR: {move.lane_id} code=archive-error detail={exc}"
+    return "moved", None
+
+
+def plan_archives(profile: dict, batch: str, lanes: list[dict]) -> ArchivePlan:
+    """Return the archive plan for one item's owning lanes."""
     archive_dir = Path(profile["briefs"]["archive_dir"]).resolve()
-    moves: list[tuple[Path, Path]] = []
-    warnings: list[str] = []
-    errors: list[str] = []
-    seen: set[Path] = set()
+    plan = ArchivePlan()
+    dest_by_src: dict[Path, Path] = {}
+    dest_owner: dict[Path, str] = {}
+    handled: set[Path] = set()
     for lane in lanes:
         src = brief_source(profile, lane)
         if src is None:
             continue
-        if src in seen:
+        if src in dest_by_src:
+            plan.pointers[lane["id"]] = dest_by_src[src]
             continue
-        seen.add(src)
+        if src in handled:
+            continue
         if _under(src, archive_dir):
-            warnings.append(f"WARN: {lane['id']} code=already-archived detail=already under {archive_dir}")
+            if src.is_file():
+                plan.warnings.append(
+                    f"WARN: {lane['id']} code=already-archived detail=already under {archive_dir}"
+                )
+                dest_by_src[src] = src
+                plan.pointers[lane["id"]] = src
+            else:
+                plan.warnings.append(f"WARN: {lane['id']} code=brief-missing detail={src}")
+                handled.add(src)
             continue
         if not src.is_file():
-            warnings.append(f"WARN: {lane['id']} code=brief-missing detail={src}")
+            plan.warnings.append(f"WARN: {lane['id']} code=brief-missing detail={src}")
+            handled.add(src)
             continue
         dest = archive_dir / src.name
+        owner = dest_owner.get(dest)
+        if owner is not None:
+            plan.errors.append(
+                f"ERROR: {lane['id']} code=archive-collision "
+                f"detail={dest} also planned for lane {owner}"
+            )
+            continue
         if dest.exists():
+            if not dest.is_file():
+                plan.errors.append(
+                    f"ERROR: {lane['id']} code=archive-collision detail={dest} is not a file"
+                )
+                continue
             try:
                 same = dest.read_bytes() == src.read_bytes()
             except OSError as exc:
-                errors.append(f"ERROR: {lane['id']} code=archive-error detail={exc}")
+                plan.errors.append(f"ERROR: {lane['id']} code=archive-error detail={exc}")
                 continue
             if not same:
-                errors.append(
+                plan.errors.append(
                     f"ERROR: {lane['id']} code=archive-collision detail={dest} differs from {src}"
                 )
                 continue
-            warnings.append(f"WARN: {lane['id']} code=archive-exists detail={dest}")
+            plan.warnings.append(f"WARN: {lane['id']} code=archive-exists detail={dest}")
+            dest_by_src[src] = dest
+            dest_owner[dest] = lane["id"]
+            plan.pointers[lane["id"]] = dest
             continue
-        moves.append((src, dest))
-    return moves, warnings, errors
+        dest_by_src[src] = dest
+        dest_owner[dest] = lane["id"]
+        plan.moves.append(ArchiveMove(lane["id"], src, dest))
+        plan.pointers[lane["id"]] = dest
+    return plan
 
 
 def refresh_pointer(
@@ -461,11 +556,11 @@ def _run(profile: dict, batch: str, dry_run: bool) -> int:
             counts["held"] += 1
             continue
 
-        moves, warnings, errors = plan_archives(profile, batch, owning)
-        for warning in warnings:
+        plan = plan_archives(profile, batch, owning)
+        for warning in plan.warnings:
             print(warning)
-        if errors:
-            for error in errors:
+        if plan.errors:
+            for error in plan.errors:
                 print(error)
                 counts["errors"] += 1
             hard_error = True
@@ -514,37 +609,39 @@ def _run(profile: dict, batch: str, dry_run: bool) -> int:
                 keys = ",".join(FRONTMATTER_KEYS)
                 print(f"PLAN: note={note} keys={keys}")
 
-        pairs = ",".join(f"{src}:{dest}" for src, dest in moves) or "-"
+        pairs = ",".join(f"{move.src}:{move.dest}" for move in plan.moves) or "-"
         note_field = str(note) if note is not None else "-"
         print(f"RESOLVE: {item} lanes={lane_pairs(owning)} note={note_field} state={state} briefs={pairs}")
         if note is not None:
             print(f"PROSE-TODO: {item} note={note}")
 
         archive_dir = Path(profile["briefs"]["archive_dir"]).resolve()
-        if dry_run and moves:
+        if dry_run and plan.moves:
             print(f"PLAN: mkdir {archive_dir}")
-        for src, dest in moves:
+        for move in plan.moves:
             if dry_run:
-                print(f"PLAN: move {src} -> {dest}")
+                print(f"PLAN: move {move.src} -> {move.dest}")
+                counts["archived"] += 1
+                continue
+            outcome, detail = archive_move(move)
+            if outcome == "moved":
+                counts["archived"] += 1
+            elif outcome == "exists":
+                print(f"WARN: {move.lane_id} code=archive-exists detail={move.dest}")
             else:
-                try:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    src.rename(dest)
-                except OSError as exc:
-                    print(f"ERROR: {owning[0]['id']} code=archive-error detail={exc}")
-                    counts["errors"] += 1
-                    hard_error = True
-                    continue
-            counts["archived"] += 1
+                print(detail)
+                plan.pointers.pop(move.lane_id, None)
+                counts["errors"] += 1
+                hard_error = True
         if note is not None and state == "patched" and not dry_run:
             note.write_text(new_text, encoding="utf-8")
 
-        for lane in owning:
-            src_raw = (lane.get("brief") or "").strip()
-            if not src_raw or src_raw == "direct":
+        for lane_id, dest in plan.pointers.items():
+            lane = next((candidate for candidate in owning if candidate["id"] == lane_id), None)
+            if lane is None:
                 continue
-            source = _abs(src_raw, Path(profile["workspace"]))
-            dest = source if _under(source, archive_dir) else archive_dir / source.name
+            if not dry_run and not dest.is_file():
+                continue
             refreshed, error = refresh_pointer(profile, board_root, batch, lane, dest, dry_run)
             if refreshed:
                 counts["board"] += 1

@@ -19,6 +19,7 @@ TERMINAL_STATES = frozenset({"d", "e", "x"})
 STALE_MS = 12 * 3600 * 1000  # documented fallback; batches.json "thresholds.stale_ms" wins when present
 RECENT_DONE_MS = 10 * 60 * 1000
 HEARTBEAT_REFRESH_SEC = 30.0
+INDEX_TICK_SEC = 30.0  # `board index --if-stale` cadence so queued-only batches still refresh alerts
 CACHE_DROP_RATIO = 0.7
 BLOCKED_DIRS = frozenset({"briefs", "worktrees", "__pycache__"})
 MAX_ACTIVITY_LEN = 160
@@ -476,6 +477,23 @@ def clean_env(state_dir):
     return env
 
 
+def tick_board_index(state_dir):
+    """Best-effort `board index --if-stale` so a watcher refreshes alerts when no lane writes."""
+    state_dir = pathlib.Path(state_dir)
+    for name in ("board", "agent-monitor"):
+        board_bin = state_dir / name
+        if board_bin.is_file() and os.access(board_bin, os.X_OK):
+            try:
+                subprocess.run(
+                    [str(board_bin), "index", "--if-stale"],
+                    capture_output=True, timeout=20, env=clean_env(state_dir),
+                )
+                return True
+            except (OSError, subprocess.SubprocessError):
+                return False
+    return False
+
+
 def build_pulse_cmd(board_bin, sid, activity, *, batch=None, lane=None, tokens=None):
     """Build argument vector for `board pulse`."""
     text = normalize_activity(activity)
@@ -732,6 +750,7 @@ def run_daemon_loop(state_dir, pid_name, step_fn, interval, *, idle_exit_after=0
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     idle_since = now_fn()
+    next_tick = 0.0
     try:
         while True:
             result = step_fn()
@@ -740,6 +759,14 @@ def run_daemon_loop(state_dir, pid_name, step_fn, interval, *, idle_exit_after=0
                 _write_stamp(entry / (pid_name + ".lastpoll"), now_ms)
                 if _per_dir_count(result, entry) > 0:
                     _write_stamp(entry / (pid_name + ".lasteffective"), now_ms)
+            now_m = time.monotonic()
+            if now_m >= next_tick:
+                next_tick = now_m + INDEX_TICK_SEC
+                for entry in dirs:
+                    try:
+                        tick_board_index(entry)
+                    except Exception:
+                        pass
             if idle_exit_after > 0:
                 live = live_fn() if live_fn else 0
                 try:

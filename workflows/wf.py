@@ -12,6 +12,7 @@ Usage:
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
     wf closeout --batch <batch> [--dry-run]
     wf audit-diff --at <worktree> [--range <base>..HEAD] [--brief <path>] [--json]
+    wf handoff --batch <batch> --lane <lane> [--json]
 
 Exit codes: 0 success, 1 runtime/gate/merge failure, 2 usage/profile/config.
 Every error prints ``wf: <message>`` on stderr.
@@ -1121,6 +1122,18 @@ def cmd_audit_diff(args) -> int:
         raise WfError(str(exc), exc.code)
 
 
+def cmd_handoff(args) -> int:
+    workflows = Path(__file__).resolve().parent
+    if str(workflows) not in sys.path:
+        sys.path.insert(0, str(workflows))
+    from handoff import HandoffError, run_handoff
+
+    try:
+        return run_handoff(get_profile(), args.batch, args.lane, args.json)
+    except HandoffError as exc:
+        raise WfError(str(exc), exc.code)
+
+
 # ---------------------------------------------------------------------------
 # Parser and dispatch
 # ---------------------------------------------------------------------------
@@ -1218,6 +1231,14 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--brief", help="Brief bounding changed paths (requires --range).")
     audit.add_argument("--json", action="store_true", help="Machine-readable object only.")
     audit.set_defaults(func=cmd_audit_diff)
+
+    handoff = sub.add_parser(
+        "handoff", help="Print a lane's mechanical handoff coordinates (no design context)."
+    )
+    handoff.add_argument("--batch", required=True, help="Batch id under the board root.")
+    handoff.add_argument("--lane", required=True, help="Lane id in that batch's status.json.")
+    handoff.add_argument("--json", action="store_true", help="Machine-readable object only.")
+    handoff.set_defaults(func=cmd_handoff)
 
     return ap
 

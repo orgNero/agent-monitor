@@ -98,6 +98,10 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 4. Finish with a short report: brief path (and archived path), issue note updated,
    files changed, lint/test results, local commit hash, review verdict (and any
    findings), deviations, and any follow-up needed.
+5. Assemble the implementer prompt's coordinates with
+   `{{WF_CMD}} handoff --batch <batch> --lane A` (the `ship-*` batch, lane `A`)
+   instead of retyping paths, SHAs, and gates; children still inspect primary
+   files and the repo `AGENTS.md` — the block is coordinates, never the brief.
 
 ## Hard rules
 

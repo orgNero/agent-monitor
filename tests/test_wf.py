@@ -20,6 +20,7 @@ if str(REPO_DIR / "workflows") not in sys.path:
     sys.path.insert(0, str(REPO_DIR / "workflows"))
 import wf as wf_module  # noqa: E402
 import audit_diff  # noqa: E402
+import handoff  # noqa: E402
 
 
 def git(cwd, *args):
@@ -1085,6 +1086,148 @@ class AuditDiffTest(WfFixture):
         ]
         diff.extend("+" + line for line in lines)
         self.assertEqual(audit_diff.check_content("\n".join(diff)), [])
+
+
+class HandoffTest(WfFixture):
+    """EX-IDEA-036: coordinates-only manifest for child prompts."""
+
+    def handoff(self, *extra, batch="b", lane="C", expect=None):
+        return self.run_wf(
+            "handoff", "--batch", batch, "--lane", lane, *extra, expect=expect
+        )
+
+    def fields(self, *extra, **kwargs):
+        proc = self.handoff(*extra, **kwargs)
+        parsed = {}
+        for line in proc.stdout.splitlines():
+            label, _, value = line.partition(": ")
+            parsed.setdefault(label, []).append(value)
+        return parsed
+
+    def single(self, label, *extra, **kwargs):
+        return self.fields(*extra, **kwargs)[label]
+
+    def test_profile_gates_are_emitted_verbatim(self):
+        self.write_profile(
+            repos={"repo": self.repo_entry(test_gate_targeted="echo 'Ran 2 tests in 0.01s'")}
+        )
+        self.init_batch()
+        self.assertEqual(self.single("LINT-GATE"), ["echo lint-ok"])
+        self.assertEqual(self.single("TEST-GATE"), ["echo 'Ran 3 tests in 0.01s'"])
+        self.assertEqual(
+            self.single("TEST-GATE-TARGETED"), ["echo 'Ran 2 tests in 0.01s'"]
+        )
+
+    def test_defaults_derive_worktree_branch_and_closeout(self):
+        self.init_batch()
+        fields = self.fields(expect=0)
+        self.assertEqual(fields["WORKTREE"], [str(self.wt / "b" / "repo" / "BUG-1")])
+        self.assertEqual(fields["BRANCH"], ["team/b/BUG-1"])
+        self.assertEqual(
+            fields["CLOSEOUT-FILE"], [str(self.state / "b" / "closeout" / "C.md")]
+        )
+        self.assertEqual(fields["BRIEF"], ["(unset)"])
+        self.assertEqual(fields["CLOSEOUT-ADAPTER"], ["register-sync"])
+        self.assertEqual(fields["TEST-SCOPE"], ["targeted"])
+
+    def test_ci_fallback_scans_workflow_run_lines(self):
+        workflows = self.repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text(
+            "jobs:\n"
+            "  test:\n"
+            "    steps:\n"
+            "      - run: python3 -m unittest discover -s tests\n"
+            "      - run: |\n"
+            "          ruff check .\n",
+            encoding="utf-8",
+        )
+        self.write_profile(
+            repos={"repo": {"path": str(self.repo), "base": f"main@{self.base_sha}"}}
+        )
+        self.init_batch()
+        fields = self.fields(expect=0)
+        self.assertEqual(
+            fields["TEST-GATE"], ["python3 -m unittest discover -s tests"]
+        )
+        self.assertEqual(fields["LINT-GATE"], ["(unconfigured)"])
+
+    def test_empty_profile_repos_falls_back_without_crashing(self):
+        repo_dir = self.ws / "repo"
+        (repo_dir / ".github" / "workflows").mkdir(parents=True)
+        (repo_dir / ".github" / "workflows" / "ci.yml").write_text(
+            "jobs:\n  test:\n    steps:\n      - run: python3 -m unittest discover -s tests\n",
+            encoding="utf-8",
+        )
+        self.write_profile(repos={})
+        self.init_batch()
+        fields = self.fields(expect=0)
+        self.assertEqual(fields["REPO"], ["repo"])
+        self.assertEqual(fields["REPO-PATH"], [str(repo_dir)])
+        self.assertEqual(fields["LINT-GATE"], ["(unconfigured)"])
+        self.assertEqual(
+            fields["TEST-GATE"], ["python3 -m unittest discover -s tests"]
+        )
+
+    def test_chained_note_pins_base_and_baseline_from_standing_notes(self):
+        self.init_batch()
+        self.set_lane("C", note=f"chained on D@{self.base_sha}")
+        self.run_board("--batch", "b", "--standing", "known fail: baseline 3 tests")
+        fields = self.fields(expect=0)
+        self.assertEqual(fields["BASE-SHA"], [self.base_sha])
+        self.assertEqual(fields["CHAINED-ON"], [f"D@{self.base_sha}"])
+        self.assertEqual(fields["BASELINE"], ["known fail: baseline 3 tests"])
+
+    def test_json_key_set_matches_frozen_allowlist(self):
+        self.init_batch()
+        payload = json.loads(self.handoff("--json", expect=0).stdout)
+        self.assertEqual(set(payload), set(handoff.COORDINATE_KEYS))
+        self.assertEqual(payload["batch"], "b")
+        self.assertEqual(payload["lane"], "C")
+        self.assertEqual(payload["item"], "BUG-1")
+        self.assertEqual(payload["branch"], "team/b/BUG-1")
+        self.assertIsNone(payload["lint_gates"])
+        self.assertIsNone(payload["baseline_failures"])
+        self.assertEqual(payload["test_scope"], "targeted")
+        allowed = set(handoff.COORDINATE_LABELS.values())
+        labels = set(self.fields(expect=0))
+        self.assertLessEqual(labels, allowed)
+
+    def test_coordinates_only_never_leaks_brief_prose(self):
+        self.write_brief(
+            text=(
+                "# brief\n\n"
+                "TEST SCOPE: full\n"
+                "SENTINEL-DESIGN-LINE: restructure the whole module\n"
+            )
+        )
+        self.init_batch()
+        self.set_lane("C", brief="BUG-1-brief.md")
+        proc = self.handoff(expect=0)
+        self.assertIn("TEST-SCOPE: full", proc.stdout)
+        self.assertNotIn("SENTINEL-DESIGN-LINE", proc.stdout)
+        self.assertNotIn("restructure", proc.stdout)
+
+    def test_unknown_lane_and_missing_status_exit_two(self):
+        self.init_batch()
+        proc = self.handoff(lane="nope", expect=2)
+        self.assertIn("unknown lane 'nope'", proc.stderr)
+        self.assertIn("C", proc.stderr)
+        missing = self.handoff(batch="nosuch", expect=2)
+        self.assertIn("no batch status", missing.stderr)
+
+    def test_direct_brief_passes_through(self):
+        self.init_batch()
+        self.set_lane("C", brief="direct")
+        self.assertEqual(self.single("BRIEF"), ["direct"])
+
+    def test_multi_segment_item_id_stays_whole(self):
+        self.init_batch(lanes="E=EX-IDEA-036")
+        fields = self.fields(lane="E", expect=0)
+        self.assertEqual(fields["ITEM"], ["EX-IDEA-036"])
+        self.assertEqual(fields["BRANCH"], ["team/b/EX-IDEA-036"])
+        self.assertEqual(fields["WORKTREE"], [str(self.wt / "b" / "repo" / "EX-IDEA-036")])
+        self.assertEqual(handoff.item_ids("BUG-1,2"), ["BUG-1", "BUG-2"])
 
 
 if __name__ == "__main__":

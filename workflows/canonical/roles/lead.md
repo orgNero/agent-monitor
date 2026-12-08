@@ -130,7 +130,7 @@ Lifecycle:
    `$BOARD A=d:<sha> C=r:<item>`
    Batch all updates from the turn into the same call. States: `q`ueued
    `b`riefing `w` (`brief-ready`, waiting for an implementer slot)
-   `r`implementing `v`revising `d`one `x`failed `e`merged. Reserve `d` for
+   `r`implementing `a`reviewing `v`revising `d`one `x`failed `e`merged. Reserve `d` for
    completed implementation (or completed `INT`/`AUD`/`M-*`/`SYNC` lanes) —
    **never** use `d` for a finished brief. When a brief finishes (`READY`) and
    an implementer slot is free, transition the lane directly `b` → `r` in the
@@ -441,9 +441,11 @@ Group successful items by repo. For each repo with at least one item:
    `<repo>/AGENTS.md` and record the deviation. If the full suite requires live
    services, use the profile's `test_gate` or the touched subsystems instead.
 5. Dedicated read-only diff review (`AUD` lane): after lint and tests pass on
-   `<review-path>`, add an `AUD` lane (or `AUD-<repo>` in multi-repo batches)
-   and launch `reviewer` (one per repo; shard only if a single repo merges >6
-   lanes so each reviewer stays comfortably within its 30-step budget). Keep its prompt
+   `<review-path>`, add an `AUD` lane at `a` (`reviewing`; or `AUD-<repo>` in
+   multi-repo batches) and launch `reviewer` (one per repo; shard only if a
+   single repo merges >6 lanes so each reviewer stays comfortably within its
+   30-step budget): `$BOARD --add AUD "diff review" AUD=a --session AUD <rev-session-id>`.
+   Keep its prompt
    lean: pass `<review-path>`, `<pinned-sha>..HEAD`, the lane → brief path list
    (or, for direct lanes, the persisted inline spec instead of a brief path),
    `decisions` from `status.json`, and `$INVARIANTS_DOC` when set. Never paste
@@ -461,8 +463,9 @@ Group successful items by repo. For each repo with at least one item:
      `--note AUD`), surface the `BLOCKER` findings to the operator, and ask
      before launching any fix pass — never silently edit code after review
      without operator approval. If approved, run one `implementer` fix commit on
-     `<review-path>`, re-run lint + full tests, and re-run `reviewer` on the
-     updated range.
+     `<review-path>`, set `AUD=v` while the repair runs, re-run lint + full
+     tests, then move `AUD=a --session AUD <new-rev-session-id>` for re-audit;
+     `PASS` moves it to `d`, while declining the repair leaves it `x`.
 6. Never push. Never merge into the base branch or prune worktrees/branches
    autonomously — wait for the operator's explicit choice in the closing
    question.

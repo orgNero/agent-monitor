@@ -243,10 +243,7 @@ def main(argv=None):
                 val = argv[i + 2]
                 lane = state.lane_or_die(d, lid)
                 if key == "state":
-                    st = state.STATES.get(val.lower())
-                    if st is None:
-                        state.die(f"unknown state {val!r}; use q b w r v d x e")
-                    lane["state"] = st
+                    lane["state"] = state.coerce_state(val)
                 elif key == "worktree" and val:
                     lane[key] = profile._normalize_worktree(val)
                 else:

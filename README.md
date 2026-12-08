@@ -242,7 +242,7 @@ In your single-item shipper/worker prompt:
 .team-status/board A=w --brief A prompts/<ID>.md
 .team-status/board A=r --session A <impl-session-id>
 .team-status/board A=d:<short-sha>
-.team-status/board --add AUD "diff review" AUD=r --session AUD <rev-session-id>
+.team-status/board --add AUD "diff review" AUD=a --session AUD <rev-session-id>
 .team-status/board AUD=d
 .team-status/board --brief A prompts/_archive/<ID>.md --done
 ```
@@ -272,7 +272,7 @@ For ad-hoc sessions (default `build` agent, debugging sessions, standalone scrip
 
 ### 5. Optional Child Heartbeats (`board pulse`)
 
-Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagents can never mark themselves done prematurely or hijack another lane. For mid-run visibility, a subagent — or a zero-token harness hook (e.g. Claude Code `PostToolUse` or an OpenCode plugin) — can emit a session-locked heartbeat:
+Canonical lane states (`q/b/w/r/a/v/d/x/e`) stay strictly parent-owned so subagents can never mark themselves done prematurely or hijack another lane. For mid-run visibility, a subagent — or a zero-token harness hook (e.g. Claude Code `PostToolUse` or an OpenCode plugin) — can emit a session-locked heartbeat:
 
 ```bash
 # Auto-discovers batch + lane by caller session ID env var
@@ -495,7 +495,8 @@ lanes and has no dependency model: nothing auto-advances when another lane reach
 | `b` | `briefing` | Brief authoring in flight |
 | `w` | `brief-ready` | Brief `READY` (or `BRIEF: direct`), waiting for an implementer slot |
 | `r` | `implementing` | Implementation / active agent work in flight |
-| `v` | `revising` | Revision / follow-up pass |
+| `a` | `reviewing` | Diff/code audit in flight (`AUD` lanes); non-terminal |
+| `v` | `revising` | Repair pass after an approved `NEEDS-FIX`; an `AUD` lane returns to `a` for re-audit |
 | `d` | `done` | Implementation committed (or meta lane `INT`/`AUD`/`M-*`/`SYNC` complete) — never used for finished briefs |
 | `x` | `failed` | Blocked or failed |
 | `e` | `merged` | Merged into pair-merge or review branch |

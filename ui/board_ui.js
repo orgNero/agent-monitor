@@ -37,6 +37,7 @@ import {
   tokTitle,
   tokensCell,
 } from './board_logic.js';
+import { FEED_PAGE_SIZE, collectFeedEvents, feedDigest, renderFeed } from './board_feed.js';
 import { renderHelp } from './board_help.js';
 
 const params = new URLSearchParams(location.search);
@@ -227,6 +228,7 @@ function initMonitor() {
 <div id="collector"></div>
 <div id="alerts"></div>
 <div id="health"></div>
+<div id="feed"></div>
 <div id="sections"></div>
 <div id="help"></div>`;
 
@@ -247,8 +249,28 @@ function initMonitor() {
     if (rerender) rerender();
   });
 
+  document.getElementById('feed').addEventListener('click', e => {
+    if (e.target.closest('[data-toggle-feed]')) {
+      feedOpen = !feedOpen;
+      if (rerender) rerender();
+      return;
+    }
+    if (e.target.closest('[data-feed-more]')) {
+      feedLimit += FEED_PAGE_SIZE;
+      if (rerender) rerender();
+    }
+  });
+
   const detailCache = new Map(); // batch -> {raw, doc}
+  let feedOpen = true, feedLimit = FEED_PAGE_SIZE;
   let lastIndex = null, lastRenderSig = '';
+
+  function paintFeed(batches, now) {
+    const el = document.getElementById('feed');
+    if (!el) return;
+    const events = collectFeedEvents(batches, now);
+    el.innerHTML = renderFeed(events, { limit: feedLimit, now, open: feedOpen });
+  }
   let lastHealth = null;
 
   function paintHealth(now) {
@@ -337,6 +359,9 @@ function initMonitor() {
       searchQuery,
       sortKey,
       viewMode,
+      feedDigest(batches),
+      feedLimit,
+      feedOpen,
     ]);
     if (!force && sig === lastRenderSig) {
       tickAges();
@@ -346,7 +371,7 @@ function initMonitor() {
 
     const { repoOwners, sharedRepos, dupItems, totals, kindCounts, activeTok } = deriveMonitorSummary(active);
 
-    const titleParts = ['b', 'w', 'r', 'x', 'd'].filter(k => totals[k]).map(k => k + ':' + totals[k]).join(' ');
+    const titleParts = ['b', 'w', 'r', 'a', 'x', 'd'].filter(k => totals[k]).map(k => k + ':' + totals[k]).join(' ');
     document.title = active.length
       ? `Monitor · ${active.length} active${titleParts ? ' (' + titleParts + ')' : ''}`
       : `Monitor · idle (${batches.length} runs)`;
@@ -356,7 +381,7 @@ function initMonitor() {
     document.getElementById('age').innerHTML = `<span class="dim">${esc(lastIndex.updated || '—')} (<span data-ago="${lastIndex.ts || 0}">${esc(ago(lastIndex.ts, now))}</span>)</span>`;
 
     const kpis = [`<div class="kpi-card"><span class="kpi-num">${active.length}</span><span class="dim">active run${active.length === 1 ? '' : 's'}</span></div>`];
-    ['b', 'w', 'r', 'v', 'd', 'x', 'e', 'q'].forEach(k => {
+    ['b', 'w', 'r', 'a', 'v', 'd', 'x', 'e', 'q'].forEach(k => {
       if (totals[k] > 0 || (active.length > 0 && (k === 'b' || k === 'r'))) {
         kpis.push(`<div class="kpi-card">${badge(k)}<span class="kpi-num">${totals[k]}</span></div>`);
       }
@@ -397,6 +422,7 @@ function initMonitor() {
       }
       secHtml += `<div class="sec"><h2 class="sec-toggle" data-toggle-completed="1"><span>${completedOpen ? '▾' : '▸'}</span>Completed runs (${fDone.length})</h2>${completedOpen ? teamTable(fDone, false, sharedRepos, now, queryActive) : ''}</div>`;
     }
+    paintFeed(batches, now);
     document.getElementById('sections').innerHTML = secHtml;
     tickAges();
   }

@@ -67,6 +67,7 @@ import {
 } from '../ui/board_logic.js';
 
 import { readyToMergeLanes, mergeQueueRows } from '../ui/board_logic.js';
+import { FEED_PAGE_SIZE, collectFeedEvents, feedDigest, renderFeed } from '../ui/board_feed.js';
 import { HELP_LINKS, HELP_SECTIONS, renderHelp } from '../ui/board_help.js';
 
 describe('constants alignment', () => {
@@ -76,6 +77,9 @@ describe('constants alignment', () => {
     assert.equal(HEARTBEAT_WARN_SEC, 300);
     assert.equal(UPDATE_STALE_MS, 300000);
     assert.deepEqual([...TERMINAL_STATES].sort(), ['d', 'e', 'x']);
+    assert.equal(LBL.a, 'reviewing');
+    assert.ok(!TERMINAL_STATES.has('a'));
+    assert.equal(STATE_ORDER.indexOf('a'), STATE_ORDER.indexOf('r') + 1);
     assert.equal(STATE_ORDER.length, Object.keys(LBL).length);
   });
 });
@@ -473,6 +477,13 @@ describe('batch derivation, overlap detection & filtering', () => {
     assert.deepEqual(filterBatchesByKind(active, 'team').map(b => b.batch), ['t1', 't2']);
     assert.deepEqual(filterBatchesByKind(active, 'agent').map(b => b.batch), ['a1']);
     assert.deepEqual(filterBatchesByKind(active, 'ship'), []);
+  });
+  it('counts reviewing (a) lanes in the monitor totals', () => {
+    const summary = deriveMonitorSummary([
+      { batch: 'audit', kind: 'team', repos: {}, items: [], states: { a: 2 } },
+    ]);
+    assert.equal(summary.totals.a, 2);
+    assert.equal(summary.totals.r, 0);
   });
 });
 
@@ -1212,7 +1223,10 @@ describe('help section (EX-IDEA-025)', () => {
   it('documents every canonical run-state code exactly once', () => {
     const section = HELP_SECTIONS.find(s => s.title === 'Run states');
     assert.ok(section, 'Run states section exists');
-    assert.equal(section.items.length, 8);
+    assert.equal(section.items.length, 9);
+    const reviewing = section.items.find(([term]) => term === 'a reviewing');
+    assert.ok(reviewing, 'documents the a reviewing state');
+    assert.match(reviewing[1], /audit/i);
     const html = renderHelp(true);
     for (const [code, label] of Object.entries(LBL)) {
       assert.ok(html.includes(`${code} ${label}`), `missing ${code} ${label}`);
@@ -1362,5 +1376,173 @@ describe('lane metadata (EX-IDEA-012)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(html.includes('chip ms'));
     assert.ok(html.includes('>#'));
+  });
+});
+
+describe('recent activity feed (EX-IDEA-022)', () => {
+  const NOW = 1_700_000_000_000;
+  const batch = (id, doc, ts = doc.ts) => ({ batch: id, ts, _doc: doc });
+
+  it('sorts newest first with deterministic batch/lane/index tie-breaks', () => {
+    const batches = [
+      batch('b-two', {
+        ts: NOW,
+        lanes: [{ id: 'A', history: [{ at: NOW, kind: 'init', state: 'q' }] }],
+      }),
+      batch('a-one', {
+        ts: NOW,
+        lanes: [
+          { id: 'B', history: [{ at: NOW, kind: 'init', state: 'q' }] },
+          { id: 'A', history: [{ at: NOW, kind: 'init', state: 'q' }] },
+        ],
+      }),
+      batch('c-new', {
+        ts: NOW,
+        lanes: [{ id: 'A', history: [{ at: NOW + 5000, kind: 'init', state: 'q' }] }],
+      }),
+    ];
+    const events = collectFeedEvents(batches, NOW);
+    assert.deepEqual(
+      events.map(e => `${e.batch}:${e.lane}`),
+      ['c-new:A', 'a-one:A', 'a-one:B', 'b-two:A'],
+    );
+    assert.equal(FEED_PAGE_SIZE, 50);
+  });
+
+  it('collapses adjacent pulses for one lane into a single counted row', () => {
+    const events = collectFeedEvents([
+      batch('b', {
+        ts: NOW,
+        lanes: [{
+          id: 'A',
+          session: 'ses_a',
+          history: [
+            { at: NOW, kind: 'pulse', text: 'p1' },
+            { at: NOW + 1000, kind: 'pulse', text: 'p2' },
+            { at: NOW + 2000, kind: 'pulse', text: 'p3' },
+          ],
+        }],
+      }),
+    ], NOW);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].kind, 'pulse');
+    assert.equal(events[0].count, 3);
+    assert.equal(events[0].lastAt, NOW + 2000);
+    assert.equal(events[0].at, NOW + 2000);
+    assert.equal(events[0].text, 'p3');
+  });
+
+  it('reads decisions once: lane history wins, legacy and batch rows still render', () => {
+    const events = collectFeedEvents([
+      batch('b', {
+        ts: NOW,
+        lanes: [
+          { id: 'A', history: [{ at: NOW, kind: 'decision', text: 'history dec' }] },
+          { id: 'B', history: [] },
+        ],
+        decisions: [
+          { t: '12:00', lane: 'A', text: 'duplicate dec' },
+          { t: '12:01', lane: 'B', text: 'legacy dec' },
+          { t: '12:02', lane: '', text: 'batch dec' },
+        ],
+      }),
+    ], NOW);
+    const texts = events.map(e => e.text);
+    assert.deepEqual(texts, ['batch dec', 'history dec', 'legacy dec']);
+    assert.ok(!texts.includes('duplicate dec'));
+    assert.equal(events.find(e => e.text === 'batch dec').lane, '');
+  });
+
+  it('derives kinds and text with type/actor preference and legacy fallbacks', () => {
+    const lane = {
+      id: 'A',
+      session: 'ses_lane',
+      history: [
+        { at: NOW, from: 'r', state: 'a' },
+        { at: NOW + 1, changes: { session: 'ses_child' } },
+        { at: NOW + 2, kind: 'verify' },
+        { at: NOW + 3, kind: 'retry', from: 'x', state: 'q' },
+        { at: NOW + 4, kind: 'pulse' },
+        { at: NOW + 5, type: 'transition', changes: { note: 'x' } },
+        { at: NOW + 6, type: 'transition', actor: 'ses_event', from: 'w', state: 'r' },
+        { at: NOW + 7, from: 'w', state: 'r', changes: { branch: 'topic' } },
+      ],
+    };
+    const events = collectFeedEvents([batch('b', { ts: NOW, lanes: [lane] })], NOW);
+    const byAt = new Map(events.map(e => [e.at, e]));
+    assert.equal(byAt.get(NOW).kind, 'transition');
+    assert.equal(byAt.get(NOW).text, 'r → a');
+    assert.equal(byAt.get(NOW).actor, 'ses_lane');
+    assert.equal(byAt.get(NOW + 1).kind, 'changes');
+    assert.equal(byAt.get(NOW + 1).text, 'session');
+    assert.equal(byAt.get(NOW + 2).kind, 'verify');
+    assert.equal(byAt.get(NOW + 2).text, 'base ?');
+    assert.equal(byAt.get(NOW + 3).kind, 'retry');
+    assert.equal(byAt.get(NOW + 3).text, 'x → q');
+    assert.equal(byAt.get(NOW + 5).kind, 'changes');
+    assert.equal(byAt.get(NOW + 5).text, 'note');
+    assert.equal(byAt.get(NOW + 6).kind, 'transition');
+    assert.equal(byAt.get(NOW + 6).actor, 'ses_event');
+    assert.equal(byAt.get(NOW + 6).text, 'w → r');
+    assert.equal(byAt.get(NOW + 7).text, 'w → r branch=topic');
+  });
+
+  it('caps rows at the page limit and expands with show more', () => {
+    const events = collectFeedEvents([
+      batch('b', {
+        ts: NOW,
+        lanes: [{
+          id: 'A',
+          history: Array.from({ length: 60 }, (_, i) => ({ at: NOW + i, kind: 'init', state: 'q' })),
+        }],
+      }),
+    ], NOW);
+    assert.equal(events.length, 60);
+    const paged = renderFeed(events, { limit: 50, now: NOW });
+    assert.equal((paged.match(/<li class="feed-row/g) || []).length, 50);
+    assert.ok(paged.includes('data-feed-more="1"'));
+    assert.ok(paged.includes('Show more (10)'));
+    const full = renderFeed(events, { limit: 60, now: NOW });
+    assert.equal((full.match(/<li class="feed-row/g) || []).length, 60);
+    assert.ok(!full.includes('data-feed-more'));
+  });
+
+  it('escapes every interpolated feed field (XSS negative control)', () => {
+    const XSS = '<img src=x onerror="alert(1)"><script>bad()</script>';
+    const events = collectFeedEvents([
+      batch(XSS, {
+        ts: NOW,
+        lanes: [{
+          id: XSS,
+          session: XSS,
+          history: [{ at: NOW, kind: 'pulse', text: XSS, actor: XSS }],
+        }],
+        decisions: [{ t: '12:00', lane: '', text: XSS }],
+      }),
+    ], NOW);
+    const html = renderFeed(events, { now: NOW });
+    assert.ok(!html.includes('<img'));
+    assert.ok(!html.includes('<script>'));
+    assert.ok(html.includes('&lt;img'));
+    assert.ok(html.includes('&lt;script&gt;'));
+  });
+
+  it('digest changes when a lane history grows and stays stable otherwise', () => {
+    const doc = { ts: NOW, lanes: [{ id: 'A', history: [{ at: NOW, kind: 'init', state: 'q' }] }], decisions: [] };
+    const batches = [batch('b', doc)];
+    const before = feedDigest(batches);
+    assert.equal(feedDigest(batches), before);
+    assert.equal(feedDigest([{ batch: 'no-doc' }]), '');
+    doc.lanes[0].history.push({ at: NOW + 1000, kind: 'pulse', text: 'tick' });
+    assert.notEqual(feedDigest(batches), before);
+  });
+
+  it('renders a collapsed header and an empty state', () => {
+    const collapsed = renderFeed([], { open: false, now: NOW });
+    assert.ok(collapsed.includes('aria-expanded="false"'));
+    assert.ok(!collapsed.includes('<ul class="feed-list"'));
+    const empty = renderFeed([], { now: NOW });
+    assert.ok(empty.includes('No activity yet'));
+    assert.ok(empty.includes('Recent activity (0)'));
   });
 });

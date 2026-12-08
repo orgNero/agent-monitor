@@ -48,6 +48,7 @@ tr.hist-row td{padding:0;background:#0e1015;border-bottom:1px solid #242935}
 .s-b{background:#2a2a3f;color:#9fa7ff}
 .s-w{background:#33223b;color:#d49bff}
 .s-r{background:#3a2f16;color:#f5c451}
+.s-a{background:#20243f;color:#a7b9ff}
 .s-v{background:#3a2318;color:#f0985a}
 .s-d{background:#173322;color:#5ed68a}
 .s-x{background:#3a1a1e;color:#ff7b86}
@@ -155,3 +156,25 @@ tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
 .sec-title .sec-toggle{font:inherit;background:none;border:0;padding:0;color:inherit;text-transform:inherit;letter-spacing:inherit;text-align:left}
 .sec-title .sec-toggle:focus-visible{outline:1px solid #3a4356;outline-offset:2px}
 
+
+/* ── EX-IDEA-022: cross-run recent activity feed ── */
+#feed .sec-toggle{font:inherit;background:none;border:0;padding:0;color:inherit;text-transform:inherit;letter-spacing:inherit;text-align:left}
+.feed-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.feed-row{padding:4px 8px;border-left:2px solid #242935;background:#141821;font-size:12px;color:#c3cad6}
+.feed-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:11px;color:#8b93a1}
+.feed-badge{display:inline-block;padding:0 5px;border-radius:5px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.feed-badge-init{background:#1c2536;color:#8fb7ff}
+.feed-badge-transition{background:#2a2a3f;color:#9fa7ff}
+.feed-badge-changes{background:#242935;color:#98a1b1}
+.feed-badge-decision{background:#1e2a38;color:#8fb7ff}
+.feed-badge-pulse{background:#1a1e28;color:#7f8a9c}
+.feed-badge-verify{background:#173322;color:#5ed68a}
+.feed-badge-retry{background:#3a2f16;color:#f5c451}
+.feed-badge-budget{background:#3a2318;color:#f0985a}
+.feed-batch{color:#aeb6c4}
+.feed-lane{color:#fff;font-weight:600}
+.feed-actor{color:#6c7484}
+.feed-at{margin-left:auto;color:#5d6472;white-space:nowrap}
+.feed-text{margin-top:2px;color:#c3cad6;overflow-wrap:anywhere}
+.feed-more{margin-top:6px}
+.feed-empty{padding:8px;border-left-color:transparent;background:none;font-size:12px}

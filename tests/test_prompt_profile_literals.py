@@ -217,6 +217,24 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
         self.assertIn("issues.adapter", text)
         self.assertIn("briefs.dir", text)
 
+
+class AuditDiffPromptLiteralsTest(unittest.TestCase):
+    """EX-IDEA-035: fail-only ``audit-diff`` is wired before review."""
+
+    def test_lead_runs_audit_diff_before_reviewer(self):
+        text = (REPO_DIR / "workflows/canonical/roles/lead.md").read_text(encoding="utf-8")
+        self.assertIn("{{WF_CMD}} audit-diff --at", text)
+        self.assertIn("--range <pinned-sha>..HEAD", text)
+        self.assertTrue(
+            "forward nothing" in text or "never paste" in text,
+            "lead.md does not forbid forwarding a clean audit report",
+        )
+
+    def test_reviewer_drops_mechanical_hygiene_and_never_mentions_the_gate(self):
+        text = (REPO_DIR / "workflows/canonical/roles/reviewer.md").read_text(encoding="utf-8")
+        self.assertNotIn("status -s", text)
+        self.assertNotIn("audit-diff", text)
+
     def test_canonical_purity_and_schema(self):
         for src in sorted((WORKFLOWS / "canonical" / "commands").glob("*.md")):
             with self.subTest(src=src.name):

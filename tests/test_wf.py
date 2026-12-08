@@ -19,6 +19,7 @@ BOARD = REPO_DIR / "board"
 if str(REPO_DIR / "workflows") not in sys.path:
     sys.path.insert(0, str(REPO_DIR / "workflows"))
 import wf as wf_module  # noqa: E402
+import audit_diff  # noqa: E402
 
 
 def git(cwd, *args):
@@ -81,10 +82,14 @@ class WfFixture(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def write_profile(self, repos=None, worktrees=True, closeout_adapter="register-sync", forbid_wikilinks=None):
+    def write_profile(self, repos=None, worktrees=True, closeout_adapter="register-sync", forbid_wikilinks=None, issues_adapter="obsidian-frontmatter", link_env=None):
         if repos is None:
             repos = {"repo": {"path": str(self.repo), "base": f"main@{self.base_sha}"}}
-        issues = {"adapter": "obsidian-frontmatter", "root": str(self.vault), "layout": "flat"}
+        if link_env is not None:
+            for entry in repos.values():
+                if isinstance(entry, dict):
+                    entry.setdefault("link_env", link_env)
+        issues = {"adapter": issues_adapter, "root": str(self.vault), "layout": "flat"}
         if forbid_wikilinks is not None:
             issues["forbid_wikilinks"] = forbid_wikilinks
         data = {
@@ -945,6 +950,141 @@ class LinkEnvDegradationTest(unittest.TestCase):
         self.assertEqual(skipped, [])
         self.assertTrue((wt_path / ".venv").is_symlink())
         self.assertIn("LINK_ENV: .venv ->", out.getvalue())
+
+
+class AuditDiffTest(WfFixture):
+    """EX-IDEA-035: fail-only pre-review tripwire (silent on clean runs)."""
+
+    def range_to_head(self):
+        return f"{self.base_sha}..HEAD"
+
+    def audit(self, *extra, expect=None):
+        return self.run_wf("audit-diff", "--at", str(self.repo), *extra, expect=expect)
+
+    def write_brief(self, text):
+        path = self.ws / "brief.md"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_clean_run_is_silent_and_prints_no_badge(self):
+        commit_file(self.repo, "a.txt", "benign\n", "add a")
+        proc = self.audit("--range", self.range_to_head(), expect=0)
+        self.assertEqual(proc.stdout, "")
+        self.assertNotIn("PASS", proc.stdout + proc.stderr)
+
+    def test_dirty_tree_reports_untracked_and_modified(self):
+        (self.repo / "new.txt").write_text("x\n", encoding="utf-8")
+        (self.repo / "file.txt").write_text("changed\n", encoding="utf-8")
+        proc = self.audit(expect=1)
+        self.assertIn("VIOLATION: dirty-tree new.txt", proc.stdout)
+        self.assertIn("VIOLATION: dirty-tree file.txt", proc.stdout)
+        self.assertIn("SUMMARY: violations=2", proc.stdout)
+
+    def test_dirty_tree_exempts_link_env_entries(self):
+        (self.repo / ".venv").mkdir()
+        (self.repo / ".venv" / "marker").write_text("x\n", encoding="utf-8")
+        proc = self.audit(expect=0)
+        self.assertEqual(proc.stdout, "")
+
+    def test_personal_path_on_added_line_fails_with_line_number(self):
+        home_leak = "/home" + "/alice/notes.txt"
+        commit_file(self.repo, "p.txt", "ok\n" + home_leak + "\n", "add path")
+        proc = self.audit("--range", self.range_to_head(), expect=1)
+        self.assertIn("VIOLATION: personal-path p.txt:2", proc.stdout)
+
+    def test_windows_user_path_on_added_line_fails(self):
+        sep = chr(92)
+        win_leak = "C:" + sep + "Users" + sep + "bob" + sep + "f.txt"
+        commit_file(self.repo, "w.txt", win_leak + "\n", "add win path")
+        proc = self.audit("--range", self.range_to_head(), expect=1)
+        self.assertIn("VIOLATION: personal-path w.txt:1", proc.stdout)
+
+    def test_secret_variants_fail_with_line_numbers(self):
+        key_header = "-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5
+        lines = [
+            key_header,
+            "AKIA" + "IOSFODNN7EXAMPLE",
+            "ghp_" + "A" * 36,
+            "password" + " = " + chr(34) + "hunter2hunter" + chr(34),
+        ]
+        commit_file(self.repo, "leaks.txt", "\n".join(lines) + "\n", "add secrets")
+        proc = self.audit("--range", self.range_to_head(), expect=1)
+        for lineno in range(1, 5):
+            self.assertIn(f"VIOLATION: secret leaks.txt:{lineno}", proc.stdout)
+
+    def test_allow_marker_exempts_content_checks(self):
+        home_leak = "/home" + "/alice/notes.txt"
+        commit_file(self.repo, "m.txt", home_leak + "  # audit-diff: allow\n", "allow")
+        proc = self.audit("--range", self.range_to_head(), expect=0)
+        self.assertEqual(proc.stdout, "")
+
+    def test_allow_marker_cannot_suppress_registry(self):
+        commit_file(self.repo, "bugs.md", "audit-diff: allow\n", "registry")
+        proc = self.audit("--range", self.range_to_head(), expect=1)
+        self.assertIn("VIOLATION: registry bugs.md", proc.stdout)
+
+    def test_scope_follows_brief_target_and_test_sections(self):
+        brief = self.write_brief(
+            "## Target Files to Modify\n\n- `a.txt`\n\n"
+            "## Test Files to Run & Extend\n\n- `tests/`\n"
+        )
+        commit_file(self.repo, "a.txt", "a\n", "add a")
+        commit_file(self.repo, "tests/x.py", "x = 1\n", "add test")
+        self.audit("--range", self.range_to_head(), "--brief", brief, expect=0)
+        commit_file(self.repo, "b.py", "b = 1\n", "add b")
+        proc = self.audit("--range", self.range_to_head(), "--brief", brief, expect=1)
+        self.assertIn("VIOLATION: scope b.py", proc.stdout)
+        self.audit("--range", self.range_to_head(), expect=0)
+
+    def test_brief_without_range_is_a_usage_error(self):
+        proc = self.audit("--brief", str(self.ws / "brief.md"), expect=2)
+        self.assertIn("wf:", proc.stderr)
+
+    def test_registry_blocks_in_repo_records_for_obsidian_adapter(self):
+        commit_file(self.repo, "bugs.md", "# bugs\n", "bugs")
+        commit_file(self.repo, "prompts/x.md", "# brief\n", "brief")
+        commit_file(self.repo, "IDEA-1.md", "# idea\n", "idea")
+        proc = self.audit("--range", self.range_to_head(), expect=1)
+        for rel in ("bugs.md", "prompts/x.md", "IDEA-1.md"):
+            self.assertIn(f"VIOLATION: registry {rel}", proc.stdout)
+        self.write_profile(issues_adapter="in-repo")
+        self.audit("--range", self.range_to_head(), expect=0)
+
+    def test_json_clean_object(self):
+        commit_file(self.repo, "a.txt", "ok\n", "add a")
+        proc = self.audit("--range", self.range_to_head(), "--json", expect=0)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["clean"])
+        self.assertEqual(payload["violations"], [])
+        self.assertNotIn("VIOLATION", proc.stdout)
+
+    def test_json_violating_object(self):
+        (self.repo / "new.txt").write_text("x\n", encoding="utf-8")
+        proc = self.audit("--json", expect=1)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["clean"])
+        self.assertEqual(len(payload["violations"]), 1)
+        self.assertEqual(payload["violations"][0]["kind"], "dirty-tree")
+
+    def test_non_git_at_exits_two(self):
+        proc = self.run_wf("audit-diff", "--at", str(self.ws), expect=2)
+        self.assertIn("wf:", proc.stderr)
+
+    def test_bad_range_exits_two(self):
+        proc = self.audit("--range", "nosuchrev..HEAD", expect=2)
+        self.assertIn("wf:", proc.stderr)
+
+    def test_module_source_is_self_inert(self):
+        source = pathlib.Path(audit_diff.__file__).read_text(encoding="utf-8")
+        lines = source.splitlines()
+        diff = [
+            "diff --git a/audit_diff.py b/audit_diff.py",
+            "--- /dev/null",
+            "+++ b/audit_diff.py",
+            f"@@ -0,0 +1,{len(lines)} @@",
+        ]
+        diff.extend("+" + line for line in lines)
+        self.assertEqual(audit_diff.check_content("\n".join(diff)), [])
 
 
 if __name__ == "__main__":

@@ -170,7 +170,7 @@ def cmd_pulse(a):
         state.die(f"pulse rejected: --session {session_opt!r} does not match caller session {env_sid!r}")
     sid = env_sid or session_opt
     if not sid:
-        state.die("pulse requires a session id (set AGENT_BOARD_SESSION_ID / harness env, or pass --session from an external hook)")
+        state.die("pulse requires a session id (set AGENT_MONITOR_SESSION_ID / harness env, or pass --session from an external hook)")
 
     state.lock()
     if batch_opt:
@@ -279,7 +279,7 @@ def cmd_usage(a):
         state.die(f"usage rejected: --session {session_opt!r} does not match caller session {env_sid!r}")
     sid = env_sid or session_opt
     if not sid:
-        state.die("usage requires a session id (set AGENT_BOARD_SESSION_ID / harness env, or pass --session from an adapter)")
+        state.die("usage requires a session id (set AGENT_MONITOR_SESSION_ID / harness env, or pass --session from an adapter)")
 
     state.lock()
     if batch_opt:

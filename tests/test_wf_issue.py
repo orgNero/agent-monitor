@@ -61,7 +61,7 @@ class IssueNewTestCase(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if key not in ("AGENT_BOARD_DIR", "BOARD_DIR")
+            if key not in ("AGENT_MONITOR_DIR", "BOARD_DIR")
         }
         self.profile = self.write_profile()
 

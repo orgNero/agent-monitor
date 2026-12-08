@@ -1,6 +1,6 @@
-# agent-board
+# agent-monitor
 
-[![Tests](https://github.com/orgNero/agent-board/actions/workflows/test.yml/badge.svg)](https://github.com/orgNero/agent-board/actions/workflows/test.yml)
+[![Tests](https://github.com/orgNero/agent-monitor/actions/workflows/test.yml/badge.svg)](https://github.com/orgNero/agent-monitor/actions/workflows/test.yml)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Dependencies: stdlib only](https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen)
 
@@ -26,10 +26,10 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 
 ## Architecture
 
-Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime state directory** (`.team-status/`):
+Keep the **code repo** (`agent-monitor/`) separate from your workspace's **runtime state directory** (`.team-status/`):
 
 ```text
-~/repos/agent-board/              # git repo (this project)
+~/repos/agent-monitor/              # git repo (this project)
 ├── board                         # CLI + hardened HTTP server (stdlib Python 3)
 ├── index.html                    # Workspace Monitor + Single-Run Board UI
 ├── brief.html                    # Read-only brief viewer
@@ -38,9 +38,9 @@ Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime
 └── tests/                        # Stdlib unittest suite
 
 <workspace>/.team-status/         # runtime state only (not a git repo)
-├── board -> ~/repos/agent-board/board
-├── index.html -> ~/repos/agent-board/index.html
-├── brief.html -> ~/repos/agent-board/brief.html
+├── board -> ~/repos/agent-monitor/board
+├── index.html -> ~/repos/agent-monitor/index.html
+├── brief.html -> ~/repos/agent-monitor/brief.html
 ├── project.json                  # machine contract: issues/briefs/closeout roots
 ├── briefs -> <path/to/prompts>   # auto-created by `board serve`/`monitor`
 ├── worktrees -> <workspace>/.worktrees
@@ -54,22 +54,22 @@ Keep the **code repo** (`agent-board/`) separate from your workspace's **runtime
 
 ### State Directory Resolution
 
-`board` / `agent-board` determines its runtime state directory (`ROOT`) in this order:
-1. `AGENT_BOARD_DIR` (or `BOARD_DIR`) environment variable, if set.
+`board` / `agent-monitor` determines its runtime state directory (`ROOT`) in this order:
+1. `AGENT_MONITOR_DIR` (or `BOARD_DIR`) environment variable, if set.
 2. Parent directory of the invoked symlink (e.g. `<workspace>/.team-status/board` → `<workspace>/.team-status`).
-3. When invoked via the installed `agent-board` CLI (or directly from the `agent-board` git repo), walks up from `cwd` looking for `.team-status/`, falling back to `<cwd>/.team-status` for installed CLIs.
+3. When invoked via the installed `agent-monitor` CLI (or directly from the `agent-monitor` git repo), walks up from `cwd` looking for `.team-status/`, falling back to `<cwd>/.team-status` for installed CLIs.
 
-Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically from the packaged wheel assets (or the `agent-board` code directory in editable/symlink setups) even if only `board` is symlinked.
+Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically from the packaged wheel assets (or the `agent-monitor` code directory in editable/symlink setups) even if only `board` is symlinked.
 
 ### Environment Variables
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `AGENT_BOARD_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
-| `AGENT_BOARD_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
-| `AGENT_BOARD_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
-| `AGENT_BOARD_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
-| `AGENT_BOARD_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
+| `AGENT_MONITOR_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
+| `AGENT_MONITOR_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
+| `AGENT_MONITOR_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
+| `AGENT_MONITOR_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
+| `AGENT_MONITOR_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
 | `BOARD_BATCH` | Explicit batch override (same as `--batch`) | *(unset)* |
 
 ---
@@ -78,25 +78,25 @@ Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically f
 
 ### Install as a CLI (`uv` / `pipx` / `pip`)
 
-`agent-board` is pure Python stdlib (`>=3.9`, zero runtime dependencies) and exposes the `agent-board` command with static UI assets bundled in the wheel:
+`agent-monitor` is pure Python stdlib (`>=3.9`, zero runtime dependencies) and exposes the `agent-monitor` command with static UI assets bundled in the wheel:
 
 ```bash
-uv tool install /path/to/agent-board    # or: pipx install /path/to/agent-board
+uv tool install /path/to/agent-monitor    # or: pipx install /path/to/agent-monitor
 # Editable install for local development:
-pip install -e /path/to/agent-board
+pip install -e /path/to/agent-monitor
 
 # Run from inside any workspace (uses ancestor .team-status/ or <cwd>/.team-status)
-agent-board check
-agent-board monitor
+agent-monitor check
+agent-monitor monitor
 ```
 
-### 1. Link `agent-board` into your workspace
+### 1. Link `agent-monitor` into your workspace
 
 ```bash
 mkdir -p <workspace>/.team-status
-ln -sfn /path/to/agent-board/board      <workspace>/.team-status/board
-ln -sfn /path/to/agent-board/index.html <workspace>/.team-status/index.html
-ln -sfn /path/to/agent-board/brief.html <workspace>/.team-status/brief.html
+ln -sfn /path/to/agent-monitor/board      <workspace>/.team-status/board
+ln -sfn /path/to/agent-monitor/index.html <workspace>/.team-status/index.html
+ln -sfn /path/to/agent-monitor/brief.html <workspace>/.team-status/brief.html
 
 # Optional: point briefs viewer at your prompts/briefs folder
 echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
@@ -157,7 +157,7 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 - `closeout.adapter` is a free-form non-empty string; known values are `register-sync` (alias of `obsidian-frontmatter`), `obsidian-frontmatter`, `in-repo` (the issue record lives in the target repo per its `AGENTS.md`), and `none` (no issue-record edits anywhere). The optional `closeout.doc` (default `null`, same path resolution as `invariants_doc`) points at adapter instructions the close-out agent follows for the selected adapter.
 - For `wf`, `worktrees.root` is the source of worktree paths (`~` expanded, relative resolved against the workspace). **When `workspace_root` differs from the discovered workspace** (the directory containing `.team-status/`), set `worktrees.root` to an absolute path: `board` resolves a relative value against `workspace_root`, while `wf` resolves it against the discovered workspace, so the two would point at different roots. `wf worktree add` refuses any path that resolves inside its repo, so relative `.worktrees/` paths are impossible. `board.root` overrides the default `<workspace>/.team-status`.
 - `issues.layout` has exactly two values: `nested` = `<root>/<repo>/{bugs,ideas}` and `flat` = `<root>/{bugs,ideas}`. Any other value (including the retired `bugs-ideas`) is rejected, and the error names `flat, nested`.
-- Briefs link precedence: `AGENT_BOARD_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten. Worktrees link precedence: `AGENT_BOARD_WORKTREES`/`BOARD_WORKTREES` > `project.json` `worktrees.root` > `<workspace>/.worktrees`.
+- Briefs link precedence: `AGENT_MONITOR_BRIEFS`/`BOARD_BRIEFS` > `project.json` `briefs.dir` > the legacy `<ROOT>/briefs-root` file. When the profile supplies the directory and no `briefs-root` exists, `serve`/`monitor` write it for compatibility; an existing `briefs-root` is never overwritten. Worktrees link precedence: `AGENT_MONITOR_WORKTREES`/`BOARD_WORKTREES` > `project.json` `worktrees.root` > `<workspace>/.worktrees`.
 - **SCOPE MISMATCH — stop and ask** if the target repo is neither the workspace root nor listed in `repos`, or if any write path falls outside the resolved profile's briefs/issues roots; never fall back to another project's vault. There is no fallback: a missing or invalid profile is a hard stop (exit `2`).
 
 ### 2. Wire multi-lane team orchestrators (e.g. `/team`)
@@ -248,9 +248,9 @@ All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt
 
 - **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
   ```bash
-  /path/to/agent-board/adapters/opencode_watcher.py start  --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/opencode_watcher.py status --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/opencode_watcher.py stop   --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/opencode_watcher.py start  --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/opencode_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/opencode_watcher.py stop   --board <workspace>/.team-status/board
   ```
   Polls active, non-terminal lanes with a recorded `session`, classifies tool calls into short secret-free milestones (`reading <file>`, `editing <file>`, `running tests`, `running lint gate`, `thinking`, `session error`), feeds them through `board pulse`, and syncs live `in` / `out` / `cache` / `reasoning` tokens plus cache-health metrics via `board usage`.
 
@@ -258,48 +258,48 @@ All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt
 
 - **Claude Code (`adapters/claude_code_watcher.py`)** — read-only JSONL transcript watcher for `~/.claude/projects/<project>/<session-id>.jsonl`:
   ```bash
-  /path/to/agent-board/adapters/claude_code_watcher.py start  --board <workspace>/.team-status/board [--projects ~/.claude/projects]
-  /path/to/agent-board/adapters/claude_code_watcher.py status --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/claude_code_watcher.py stop   --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/claude_code_watcher.py start  --board <workspace>/.team-status/board [--projects ~/.claude/projects]
+  /path/to/agent-monitor/adapters/claude_code_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/claude_code_watcher.py stop   --board <workspace>/.team-status/board
   ```
   Deduplicates multi-block assistant messages by `message.id`, maps Anthropic `input_tokens` + `cache_creation_input_tokens` (uncached `in`) and `cache_read_input_tokens` (`cache`), and derives per-step cache-health metrics (`peak_ctx`, `cache_drops`, `cold_in`, `steps`).
 
 - **Codex CLI (`adapters/codex_watcher.py`)** — read-only JSONL rollout watcher for `~/.codex/sessions/YYYY/MM/DD/rollout-*-<session-id>.jsonl`:
   ```bash
-  /path/to/agent-board/adapters/codex_watcher.py start  --board <workspace>/.team-status/board [--sessions ~/.codex/sessions]
-  /path/to/agent-board/adapters/codex_watcher.py status --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/codex_watcher.py stop   --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/codex_watcher.py start  --board <workspace>/.team-status/board [--sessions ~/.codex/sessions]
+  /path/to/agent-monitor/adapters/codex_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/codex_watcher.py stop   --board <workspace>/.team-status/board
   ```
   Locates rollouts by filename or `session_meta` header, classifies `function_call` / `custom_tool_call` / `apply_patch` (basename only) / `reasoning` / `task_complete` / `turn_aborted` / `error`, and maps `token_count` events (`in = input_tokens - cached_input_tokens`, `cache = cached_input_tokens`, `reasoning = reasoning_output_tokens`) plus per-step cache metrics.
 
 - **Antigravity (`adapters/antigravity_watcher.py`)** — read-only JSONL transcript watcher for `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` (or `$ANTIGRAVITY_APP_DATA_DIR/brain`):
   ```bash
-  /path/to/agent-board/adapters/antigravity_watcher.py start  --board <workspace>/.team-status/board [--brain ~/.gemini/antigravity/brain]
-  /path/to/agent-board/adapters/antigravity_watcher.py status --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/antigravity_watcher.py stop   --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/antigravity_watcher.py start  --board <workspace>/.team-status/board [--brain ~/.gemini/antigravity/brain]
+  /path/to/agent-monitor/adapters/antigravity_watcher.py status --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/antigravity_watcher.py stop   --board <workspace>/.team-status/board
   ```
   Tracks `PLANNER_RESPONSE` tool calls, `GENERIC` running/error states, turn completion, deduplicated `step_index` token totals (`input_tokens`, `cache_read_tokens`, `output_tokens`), and per-step cache-health metrics.
 
 - **Generic Hooks & Loopback Webhook (`adapters/hook_adapter.py`)** — maps JSON objects or JSON-lines (NDJSON) from stdin, a read-only file, or a loopback-only HTTP webhook to `board pulse` and `board usage`:
   ```bash
   # One-shot stdin ingest (Claude Code PreToolUse / PostToolUse / Stop hook)
-  /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board
 
   # Antigravity hooks.json command (camelCase payloads; outputs valid JSON reply on stdout)
-  /path/to/agent-board/adapters/hook_adapter.py ingest --reply-json --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/hook_adapter.py ingest --reply-json --board <workspace>/.team-status/board
 
   # Read-only JSON-lines file ingest
-  /path/to/agent-board/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board --file events.jsonl
+  /path/to/agent-monitor/adapters/hook_adapter.py ingest --board <workspace>/.team-status/board --file events.jsonl
 
   # Hardened loopback-only webhook (127.0.0.1 / localhost / ::1 only; POST / or /hook; 64 KiB cap)
-  /path/to/agent-board/adapters/hook_adapter.py start  --board <workspace>/.team-status/board --port 8765
-  /path/to/agent-board/adapters/hook_adapter.py status --board <workspace>/.team-status/board
-  /path/to/agent-board/adapters/hook_adapter.py stop   --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/hook_adapter.py start  --board <workspace>/.team-status/board --port 8765
+  /path/to/agent-monitor/adapters/hook_adapter.py status --board <workspace>/.team-status/board
+  /path/to/agent-monitor/adapters/hook_adapter.py stop   --board <workspace>/.team-status/board
   ```
 
 ### 6. Token Usage Tracking (`in / out`)
 
-`agent-board` tracks cumulative input/output (plus optional cache-read and reasoning) tokens per session, rolling them up per lane (summing across brief-writer + implementer + fix passes without double-counting), per run, and across active runs on the Workspace Monitor.
+`agent-monitor` tracks cumulative input/output (plus optional cache-read and reasoning) tokens per session, rolling them up per lane (summing across brief-writer + implementer + fix passes without double-counting), per run, and across active runs on the Workspace Monitor.
 
 > **Harness-agnosticism note:** The `board usage` / `board pulse --tokens-*` CLI, `status.json` schema, and dashboard UI are **harness-agnostic**. Automatic zero-token collection ships out of the box for **OpenCode** (`adapters/opencode_watcher.py`), **Claude Code** (`adapters/claude_code_watcher.py`), **Codex CLI** (`adapters/codex_watcher.py`), **Antigravity** (`adapters/antigravity_watcher.py`), and any harness emitting JSON-lines or local webhook events (`adapters/hook_adapter.py`). Custom orchestrators can also call `board usage` directly.
 
@@ -351,7 +351,7 @@ workflows/
 ```bash
 python3 workflows/install.py --dry-run                             # show planned actions, write nothing
 python3 workflows/install.py                                       # render + link into ~/.config/opencode
-python3 workflows/install.py --harness antigravity                 # render + link into ~/.gemini/config/plugins/agent-board-workflows
+python3 workflows/install.py --harness antigravity                 # render + link into ~/.gemini/config/plugins/agent-monitor-workflows
 python3 workflows/install.py --bin-dir /path/to/bin                # PATH directory for register-locate/brief-check (default ~/.local/bin)
 python3 workflows/install.py --no-bin                              # skip the PATH CLIs entirely
 python3 workflows/install.py --tier-model fast=openai/gpt-5-mini   # bind a model to a canonical tier (repeatable)
@@ -362,11 +362,11 @@ python3 workflows/install.py --target /path/to/config              # alternate t
 
 - **Harnesses & layouts:**
   - `opencode` (default target `~/.config/opencode`): writes `commands/*.md` and `agents/*.md`, and symlinks `skills/feature-brief` and `wf`.
-  - `antigravity` (default target `~/.gemini/config/plugins/agent-board-workflows`): writes `plugin.json`, `skills/{team,ship}/SKILL.md`, and `agents/*.md`, and symlinks `skills/feature-brief` and `wf`.
-- **PATH CLIs (harness-neutral, shared):** `register-locate` (issue/brief lookup, next-ID minting, `--check-partition`) and `brief-check` (one-shot brief checker) are linked straight at `workflows/skills/feature-brief/scripts/*.py` and shared by every harness, so canonical prompts and skill docs name the same commands and `{{SKILL_DIR_BINDING}}` survives only as a documented fallback. Both work from any cwd; `register-locate` uses explicit `--project-json`/`--vault-root` first, then `AGENT_BOARD_DIR`/`BOARD_DIR`, then `.team-status/project.json` discovered upward from the current directory, and exits `2` when no workspace is found.
+  - `antigravity` (default target `~/.gemini/config/plugins/agent-monitor-workflows`): writes `plugin.json`, `skills/{team,ship}/SKILL.md`, and `agents/*.md`, and symlinks `skills/feature-brief` and `wf`.
+- **PATH CLIs (harness-neutral, shared):** `register-locate` (issue/brief lookup, next-ID minting, `--check-partition`) and `brief-check` (one-shot brief checker) are linked straight at `workflows/skills/feature-brief/scripts/*.py` and shared by every harness, so canonical prompts and skill docs name the same commands and `{{SKILL_DIR_BINDING}}` survives only as a documented fallback. Both work from any cwd; `register-locate` uses explicit `--project-json`/`--vault-root` first, then `AGENT_MONITOR_DIR`/`BOARD_DIR`, then `.team-status/project.json` discovered upward from the current directory, and exits `2` when no workspace is found.
 - **Compile-time runtime primitives:** Canonical prompts carry abstract `{{...}}` tokens for harness runtime APIs (board presentation, operator choice pickers, child Q&A continuation, worktree scoping, and `feature-brief` skill loading). Each adapter binds its concrete native primitives via `RuntimePrimitives` at render time (`opencode`: `browser.tabs.open`, `question`, `sessionID` resume, shell `workdir`, skill loader; `antigravity`: URL-only board, `ask_question`, `send_message`/`conversationId`, `run_command` + `cd`, `read_file` on `SKILL.md`; `fallback_primitives()` provides a portable baseline for harnesses without browser tabs, session resumption, or a picker).
 - **Model tiers:** Canonical roles declare `tier: fast|default`. Adapters omit `model:` unless `--tier-model TIER=MODEL` is passed (repeatable for `fast` and `default`).
-- **Generated stamps & backups:** Rendered markdown files carry an HTML comment stamp (`<!-- GENERATED BY agent-board workflows/install.py ... -->`) immediately after their frontmatter. Re-running install updates drifted generated files (`UPDATE`) in place without creating a backup; before replacing any unmanaged file, directory, or foreign/legacy symlink, the installer moves it to `<target>/.agent-board-backup-<YYYYMMDD-HHMMSS>/<relpath>`. It never touches unrelated files or `opencode.jsonc`.
+- **Generated stamps & backups:** Rendered markdown files carry an HTML comment stamp (`<!-- GENERATED BY agent-monitor workflows/install.py ... -->`) immediately after their frontmatter. Re-running install updates drifted generated files (`UPDATE`) in place without creating a backup; before replacing any unmanaged file, directory, or foreign/legacy symlink, the installer moves it to `<target>/.agent-monitor-backup-<YYYYMMDD-HHMMSS>/<relpath>`. It never touches unrelated files or `opencode.jsonc`.
 - **Idempotent & drift checks:** Re-running install leaves up-to-date files and links untouched (`OK`) and creates no extra backups. `--check` reports `OK`, `MISSING`, `DRIFT`, `UNMANAGED`, `WRONG-TARGET`, or `REPO-INTERNAL`, exiting `0` only when all items match. `--uninstall` removes only generated files carrying the marker (or exact `plugin.json`) and symlinks resolving under `workflows/`, skipping user files, foreign symlinks, and backup directories.
 - **Permissions are manual (OpenCode):** `workflows/opencode.permissions.jsonc` is a documented snippet for the `build` agent (deny all subagents, allow `explorer`). Merge it into your `opencode.jsonc` by hand; the installer never writes that file.
 
@@ -406,11 +406,11 @@ The workflow skill tests are stdlib `unittest` (ported from the original pytest 
 
 ## Cross-Agent Isolation Guardrails
 
-1. **Session ownership (`sessions.json`):** every `init` / `register` / `agent start` binds the active session ID (`AGENT_BOARD_SESSION_ID`, or auto-detected `OPENCODE_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_SESSION_ID` / `ANTIGRAVITY_CONVERSATION_ID`) to that run.
+1. **Session ownership (`sessions.json`):** every `init` / `register` / `agent start` binds the active session ID (`AGENT_MONITOR_SESSION_ID`, or auto-detected `OPENCODE_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_SESSION_ID` / `ANTIGRAVITY_CONVERSATION_ID`) to that run.
 2. **Cross-session mutation block:** a session bound to run `A` is refused from mutating run `B`, even if `--batch B` is passed (read-only `show` / `check` remain allowed).
 3. **Fail-closed `current` fallback:** if no session ID env var is set and no `--batch` is given, mutating commands refuse to guess `.team-status/current` whenever >1 live run is active.
 4. **Safe `board use`:** refuses to rebind a session that already owns a live run, and never overwrites `.team-status/current` when a session ID env var is set.
-5. **Active item claim lock:** `init`, `register`, `agent start`, and `--add` parse uppercase tracker IDs (`JIRA-42`, `GH-99`, `LIN-7`, `BUG-186`, `BUG-187,188`, `EX-IDEA-019`, etc., or `AGENT_BOARD_ITEM_REGEX`) and hard-block collisions with live runs (`done: false` and updated `<12h` ago) unless `--allow-overlap` is explicitly passed. Stale open runs (`>12h`) warn instead of deadlocking.
+5. **Active item claim lock:** `init`, `register`, `agent start`, and `--add` parse uppercase tracker IDs (`JIRA-42`, `GH-99`, `LIN-7`, `BUG-186`, `BUG-187,188`, `EX-IDEA-019`, etc., or `AGENT_MONITOR_ITEM_REGEX`) and hard-block collisions with live runs (`done: false` and updated `<12h` ago) unless `--allow-overlap` is explicitly passed. Stale open runs (`>12h`) warn instead of deadlocking.
 6. **Protected `--force`:** `board init --force` refuses to overwrite a live run owned by another session.
 7. **Shared-repo visibility:** concurrent live runs targeting the same repo trigger a stderr warning in `board` and an amber banner on the Workspace Monitor.
 
@@ -442,7 +442,7 @@ Failed lanes can be reset with `board retry LANE [--batch B] [--note T] [--keep-
 ## Development & Testing
 
 `AGENTS.md` documents the package size and dependency constraints enforced by
-the test suite: every `board`/`agent_board/*.py` file must stay at or under 500
+the test suite: every `board`/`agent_monitor/*.py` file must stay at or under 500
 lines and use only stdlib imports. Files at the ceiling must be split into a new
 module rather than appended to.
 

@@ -344,7 +344,7 @@ export function filterBatchesByQuery(list, query) {
   });
 }
 
-// Port of agent_board/state.py DEFAULT_ITEM_RE (same regex, global flag).
+// Port of agent_monitor/state.py DEFAULT_ITEM_RE (same regex, global flag).
 const ITEM_RE = /\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b/g;
 
 // Port of extract_item_ids() (state.py): sorted unique "PREFIX-NUM" ids with

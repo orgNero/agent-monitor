@@ -66,12 +66,12 @@ jobs:
                   (ws / ".team-status").mkdir(parents=True)
                   subprocess.run(["python3", "-m", "venv", str(venv)], check=True)
                   pip = venv / "bin" / "pip"
-                  cli = venv / "bin" / "agent-board"
+                  cli = venv / "bin" / "agent-monitor"
                   subprocess.run([str(pip), "install", *install_args], check=True)
 
                   env = {
                       k: v for k, v in os.environ.items()
-                      if k not in ("AGENT_BOARD_DIR", "BOARD_DIR", "BOARD_BATCH", "PYTHONPATH")
+                      if k not in ("AGENT_MONITOR_DIR", "BOARD_DIR", "BOARD_BATCH", "PYTHONPATH")
                   }
                   chk = subprocess.run(
                       [str(cli), "check"], cwd=str(ws), env=env,

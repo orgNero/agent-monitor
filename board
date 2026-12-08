@@ -7,7 +7,7 @@ CODE_DIR = pathlib.Path(__file__).resolve().parent
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
-from agent_board import cli, profile, server, state  # noqa: E402
+from agent_monitor import cli, profile, server, state  # noqa: E402
 
 ROOT = state.configure_paths(invoked_file=__file__)
 SafeBoardHandler = server.SafeBoardHandler

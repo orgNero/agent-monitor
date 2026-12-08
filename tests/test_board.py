@@ -18,7 +18,7 @@ REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
 
 
-class AgentBoardTest(unittest.TestCase):
+class AgentMonitorTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.ws = pathlib.Path(self._td.name)
@@ -44,16 +44,16 @@ class AgentBoardTest(unittest.TestCase):
     def run_board(self, *args, sid=None, expect=0, extra_env=None, board_path=None):
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
+            if k not in ("AGENT_MONITOR_SESSION_ID", "OPENCODE_SESSION_ID",
                          "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
-                         "AGENT_BOARD_DIR", "BOARD_DIR", "AGENT_BOARD_BRIEFS",
-                         "BOARD_BRIEFS", "AGENT_BOARD_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_BOARD_ITEM_REGEX")
+                         "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
+                         "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
+                         "AGENT_MONITOR_ITEM_REGEX")
         }
-        env["AGENT_BOARD_BRIEFS"] = str(self.briefs)
+        env["AGENT_MONITOR_BRIEFS"] = str(self.briefs)
         if sid is not None:
-            env["AGENT_BOARD_SESSION_ID"] = sid
+            env["AGENT_MONITOR_SESSION_ID"] = sid
         if extra_env:
             env.update(extra_env)
         cmd = [sys.executable, str(board_path or self.board), *args]
@@ -1076,7 +1076,7 @@ class AgentBoardTest(unittest.TestCase):
 
         self._write_project_profile()
         r = self.run_board("project", "--json", expect=0)
-        self.assertEqual(json.loads(r.stdout)["project"], "agent-board")
+        self.assertEqual(json.loads(r.stdout)["project"], "agent-monitor")
 
     def test_flag_missing_value_rejected_but_booleans_accepted(self):
         r = self.run_board("init", "--batch", "X", "--repo", expect=2)
@@ -1189,7 +1189,7 @@ class AgentBoardTest(unittest.TestCase):
     def _write_project_profile(self, **overrides):
         profile = {
             "schema_version": 1,
-            "project": "agent-board",
+            "project": "agent-monitor",
             "issues": {
                 "adapter": "obsidian-frontmatter",
                 "root": str(self.ws / "vault"),
@@ -1213,7 +1213,7 @@ class AgentBoardTest(unittest.TestCase):
              "board", "issues", "briefs", "closeout", "worktrees", "repos"],
         )
         self.assertEqual(data["schema_version"], 1)
-        self.assertEqual(data["project"], "agent-board")
+        self.assertEqual(data["project"], "agent-monitor")
         self.assertEqual(data["profile"], str(self.state / "project.json"))
         self.assertEqual(data["workspace_root"], str(self.ws))
         self.assertIsNone(data["invariants_doc"])
@@ -1240,7 +1240,7 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(data["repos"], {"demo": "main@abc123"})
 
         r = self.run_board("project", expect=0)
-        self.assertIn("agent-board", r.stdout)
+        self.assertIn("agent-monitor", r.stdout)
         self.assertIn(str(self.briefs / "_archive"), r.stdout)
         self.assertIn("register-sync", r.stdout)
         self._write_project_profile(repos={})
@@ -1253,7 +1253,7 @@ class AgentBoardTest(unittest.TestCase):
 
     def test_project_incomplete_profile_names_missing_keys(self):
         (self.state / "project.json").write_text(
-            json.dumps({"schema_version": 1, "project": "agent-board"})
+            json.dumps({"schema_version": 1, "project": "agent-monitor"})
         )
         r = self.run_board("project", "--json", expect=2)
         for key in ("issues.adapter", "issues.root", "issues.layout", "briefs.dir", "closeout.adapter"):
@@ -1290,7 +1290,7 @@ class AgentBoardTest(unittest.TestCase):
         )
 
         # Empty env is falsy, so the profile's briefs.dir wins and seeds briefs-root.
-        self.run_board("serve", extra_env={"AGENT_BOARD_BRIEFS": ""}, expect=0)
+        self.run_board("serve", extra_env={"AGENT_MONITOR_BRIEFS": ""}, expect=0)
         link = self.state / "briefs"
         self.assertTrue(link.is_symlink())
         self.assertEqual(link.resolve(), second.resolve())
@@ -1514,15 +1514,15 @@ class AgentBoardTest(unittest.TestCase):
         link = self.state / "worktrees"
 
         self._write_project_profile(worktrees={"root": str(ext)})
-        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": ""}, expect=0)
+        self.run_board("serve", extra_env={"AGENT_MONITOR_WORKTREES": ""}, expect=0)
         self.assertTrue(link.is_symlink())
         self.assertEqual(link.resolve(), ext.resolve())
 
-        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": str(env_wt)}, expect=0)
+        self.run_board("serve", extra_env={"AGENT_MONITOR_WORKTREES": str(env_wt)}, expect=0)
         self.assertEqual(link.resolve(), env_wt.resolve())
 
         self._write_project_profile()
-        self.run_board("serve", extra_env={"AGENT_BOARD_WORKTREES": ""}, expect=0)
+        self.run_board("serve", extra_env={"AGENT_MONITOR_WORKTREES": ""}, expect=0)
         self.assertEqual(link.resolve(), self.wt.resolve())
 
     def test_normalize_worktree_uses_profile_root(self):
@@ -1571,12 +1571,12 @@ class AgentBoardTest(unittest.TestCase):
 
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
+            if k not in ("AGENT_MONITOR_SESSION_ID", "OPENCODE_SESSION_ID",
                          "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
-                         "AGENT_BOARD_DIR", "BOARD_DIR", "AGENT_BOARD_BRIEFS",
-                         "BOARD_BRIEFS", "AGENT_BOARD_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_BOARD_ITEM_REGEX")
+                         "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
+                         "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
+                         "AGENT_MONITOR_ITEM_REGEX")
         }
         env["PYTHONPATH"] = ""
 
@@ -1667,15 +1667,15 @@ class AgentBoardTest(unittest.TestCase):
     def test_package_imports_and_module_entrypoint(self):
         env = {
             k: v for k, v in os.environ.items()
-            if k not in ("AGENT_BOARD_DIR", "BOARD_DIR", "BOARD_BATCH")
+            if k not in ("AGENT_MONITOR_DIR", "BOARD_DIR", "BOARD_BATCH")
         }
         env["PYTHONPATH"] = str(REPO_DIR)
 
         code = (
-            "import pathlib, agent_board, agent_board.state, agent_board.profile, "
-            "agent_board.server, agent_board.telemetry, agent_board.commands, agent_board.cli\n"
-            f"assert agent_board.CODE_DIR == pathlib.Path({str(REPO_DIR)!r}).resolve()\n"
-            "assert all(hasattr(agent_board, n) for n in "
+            "import pathlib, agent_monitor, agent_monitor.state, agent_monitor.profile, "
+            "agent_monitor.server, agent_monitor.telemetry, agent_monitor.commands, agent_monitor.cli\n"
+            f"assert agent_monitor.CODE_DIR == pathlib.Path({str(REPO_DIR)!r}).resolve()\n"
+            "assert all(hasattr(agent_monitor, n) for n in "
             "('CODE_DIR', 'ROOT', 'SafeBoardHandler', 'configure_paths', 'load_project_profile', 'main'))\n"
         )
         r = subprocess.run(
@@ -1687,9 +1687,9 @@ class AgentBoardTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, f"out={r.stdout}\nerr={r.stderr}")
 
-        env["AGENT_BOARD_DIR"] = str(self.state)
+        env["AGENT_MONITOR_DIR"] = str(self.state)
         r = subprocess.run(
-            [sys.executable, "-m", "agent_board", "check"],
+            [sys.executable, "-m", "agent_monitor", "check"],
             cwd=str(self.ws),
             capture_output=True,
             text=True,
@@ -1856,10 +1856,10 @@ class AgentBoardTest(unittest.TestCase):
         self.assertEqual(alerts[0]["reason"], "stuck")
 
     def test_package_size_ceiling_and_stdlib_only_imports(self):
-        pkg_dir = REPO_DIR / "agent_board"
+        pkg_dir = REPO_DIR / "agent_monitor"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]
         self.assertGreaterEqual(len(targets), 8)
-        allowed = set(sys.stdlib_module_names) | {"agent_board"}
+        allowed = set(sys.stdlib_module_names) | {"agent_monitor"}
         for path in targets:
             src = path.read_text(encoding="utf-8")
             lines = src.splitlines()
@@ -1889,10 +1889,10 @@ class AgentBoardTest(unittest.TestCase):
             self.assertIn('build-backend = "hatchling.build"', raw)
             self.assertIn('requires-python = ">=3.9"', raw)
             self.assertIn("dependencies = []", raw)
-            self.assertIn('agent-board = "agent_board.cli:main"', raw)
-            self.assertIn('"index.html" = "agent_board/_assets/index.html"', raw)
-            self.assertIn('"brief.html" = "agent_board/_assets/brief.html"', raw)
-            self.assertIn('"ui" = "agent_board/_assets/ui"', raw)
+            self.assertIn('agent-monitor = "agent_monitor.cli:main"', raw)
+            self.assertIn('"index.html" = "agent_monitor/_assets/index.html"', raw)
+            self.assertIn('"brief.html" = "agent_monitor/_assets/brief.html"', raw)
+            self.assertIn('"ui" = "agent_monitor/_assets/ui"', raw)
             return
 
         data = tomllib.loads(raw)
@@ -1901,26 +1901,26 @@ class AgentBoardTest(unittest.TestCase):
         self.assertTrue(any("hatchling" in req for req in bs["requires"]))
 
         proj = data["project"]
-        self.assertEqual(proj["name"], "agent-board")
+        self.assertEqual(proj["name"], "agent-monitor")
         self.assertEqual(proj["requires-python"], ">=3.9")
         self.assertEqual(proj["dependencies"], [])
-        self.assertEqual(proj["scripts"], {"agent-board": "agent_board.cli:main"})
+        self.assertEqual(proj["scripts"], {"agent-monitor": "agent_monitor.cli:main"})
 
         wheel = data["tool"]["hatch"]["build"]["targets"]["wheel"]
-        self.assertEqual(wheel["packages"], ["agent_board"])
+        self.assertEqual(wheel["packages"], ["agent_monitor"])
         fi = wheel["force-include"]
-        self.assertEqual(fi["index.html"], "agent_board/_assets/index.html")
-        self.assertEqual(fi["brief.html"], "agent_board/_assets/brief.html")
-        self.assertEqual(fi["ui"], "agent_board/_assets/ui")
+        self.assertEqual(fi["index.html"], "agent_monitor/_assets/index.html")
+        self.assertEqual(fi["brief.html"], "agent_monitor/_assets/brief.html")
+        self.assertEqual(fi["ui"], "agent_monitor/_assets/ui")
 
         sdist_inc = set(data["tool"]["hatch"]["build"]["targets"]["sdist"]["include"])
-        for req_path in ("/agent_board", "/index.html", "/brief.html", "/ui", "/pyproject.toml", "/LICENSE"):
+        for req_path in ("/agent_monitor", "/index.html", "/brief.html", "/ui", "/pyproject.toml", "/LICENSE"):
             self.assertIn(req_path, sdist_inc)
 
     def test_static_asset_path_precedence_and_packaged_serving(self):
         if str(REPO_DIR) not in sys.path:
             sys.path.insert(0, str(REPO_DIR))
-        from agent_board import server, state
+        from agent_monitor import server, state
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -1991,18 +1991,18 @@ class AgentBoardTest(unittest.TestCase):
     def test_resolve_root_console_script_and_symlink_precedence(self):
         if str(REPO_DIR) not in sys.path:
             sys.path.insert(0, str(REPO_DIR))
-        from agent_board import state
+        from agent_monitor import state
 
         clean_env = {
             k: v for k, v in os.environ.items()
-            if k not in ("AGENT_BOARD_DIR", "BOARD_DIR")
+            if k not in ("AGENT_MONITOR_DIR", "BOARD_DIR")
         }
         nested = self.ws / "sub" / "deep"
         nested.mkdir(parents=True)
 
         with mock.patch.dict(os.environ, clean_env, clear=True):
             # Installed console script finds ancestor .team-status/ from cwd
-            with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]), \
+            with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-monitor"]), \
                  mock.patch.object(pathlib.Path, "cwd", return_value=nested):
                 resolved = state._resolve_root(invoked_file=None)
                 self.assertEqual(resolved, self.state.resolve())
@@ -2014,7 +2014,7 @@ class AgentBoardTest(unittest.TestCase):
                 isolated.mkdir()
                 has_ancestor = any((p / ".team-status").is_dir() for p in (isolated, *isolated.parents))
                 if not has_ancestor:
-                    with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]), \
+                    with mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-monitor"]), \
                          mock.patch.object(pathlib.Path, "cwd", return_value=isolated):
                         fallback = state._resolve_root(invoked_file=None)
                         self.assertEqual(fallback, (isolated / ".team-status").resolve())
@@ -2028,16 +2028,16 @@ class AgentBoardTest(unittest.TestCase):
             # Direct board shim symlink preserves symlink parent
             self.assertEqual(state._resolve_root(invoked_file=str(self.state / "board")), self.state)
 
-        # AGENT_BOARD_DIR overrides everything
+        # AGENT_MONITOR_DIR overrides everything
         explicit = self.ws / "explicit-state"
-        with mock.patch.dict(os.environ, {**clean_env, "AGENT_BOARD_DIR": str(explicit)}, clear=True), \
-             mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-board"]):
+        with mock.patch.dict(os.environ, {**clean_env, "AGENT_MONITOR_DIR": str(explicit)}, clear=True), \
+             mock.patch.object(sys, "argv", ["/tmp/fake-venv/bin/agent-monitor"]):
             self.assertEqual(state._resolve_root(invoked_file=None), explicit.resolve())
 
     def test_ensure_server_command_selection_and_board_pid_matching(self):
         if str(REPO_DIR) not in sys.path:
             sys.path.insert(0, str(REPO_DIR))
-        from agent_board import server, state
+        from agent_monitor import server, state
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -2067,14 +2067,14 @@ class AgentBoardTest(unittest.TestCase):
                 listening["ready"] = True
                 return mock.MagicMock()
 
-            # Wheel layout (no repo-root board script): spawns `-m agent_board _httpd`
+            # Wheel layout (no repo-root board script): spawns `-m agent_monitor _httpd`
             with mock.patch.object(state, "ROOT", fake_state), \
                  mock.patch.object(state, "CODE_DIR", wheel_site_packages), \
                  mock.patch.object(server, "ensure_links"), \
                  mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
                  mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen):
                 port = server._ensure_server()
-                self.assertEqual(spawned[-1], [sys.executable, "-m", "agent_board", "_httpd", str(port)])
+                self.assertEqual(spawned[-1], [sys.executable, "-m", "agent_monitor", "_httpd", str(port)])
 
             # Repo/editable layout (board script exists): spawns `board _httpd`
             (wheel_site_packages / "board").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
@@ -2090,10 +2090,10 @@ class AgentBoardTest(unittest.TestCase):
                     [sys.executable, str(wheel_site_packages / "board"), "_httpd", str(port)],
                 )
 
-        # _is_board_pid matches `-m agent_board _httpd` and rejects unrelated commands
+        # _is_board_pid matches `-m agent_monitor _httpd` and rejects unrelated commands
         fake_proc = mock.MagicMock()
         fake_proc.exists.return_value = True
-        fake_proc.read_bytes.return_value = b"/tmp/venv/bin/python3\x00-m\x00agent_board\x00_httpd\x008765\x00"
+        fake_proc.read_bytes.return_value = b"/tmp/venv/bin/python3\x00-m\x00agent_monitor\x00_httpd\x008765\x00"
         with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
             self.assertTrue(server._is_board_pid(99999))
 

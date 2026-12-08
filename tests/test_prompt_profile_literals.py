@@ -328,7 +328,7 @@ class AuditDiffPromptLiteralsTest(unittest.TestCase):
     def test_adapters_render_cleanly_with_default_targets(self):
         expected_wf = {
             "opencode": "python3 ~/.config/opencode/wf preflight",
-            "antigravity": "python3 ~/.gemini/config/plugins/agent-board-workflows/wf preflight",
+            "antigravity": "python3 ~/.gemini/config/plugins/agent-monitor-workflows/wf preflight",
         }
         rendered_by_harness: dict[str, dict[str, str]] = {}
         for harness, wf_prefix in expected_wf.items():
@@ -367,11 +367,11 @@ class AuditDiffPromptLiteralsTest(unittest.TestCase):
         self.assertIn("`conversationId`", ag["agents/lead.md"])
         self.assertIn("`run_command`", ag["agents/implementer.md"])
         self.assertIn(
-            "Read `~/.gemini/config/plugins/agent-board-workflows/skills/feature-brief/SKILL.md` via `read_file`",
+            "Read `~/.gemini/config/plugins/agent-monitor-workflows/skills/feature-brief/SKILL.md` via `read_file`",
             ag["agents/shipper.md"],
         )
         self.assertIn(
-            "`$SKILL_DIR` = `~/.gemini/config/plugins/agent-board-workflows/skills/feature-brief`",
+            "`$SKILL_DIR` = `~/.gemini/config/plugins/agent-monitor-workflows/skills/feature-brief`",
             ag["agents/brief-writer.md"],
         )
         for rel, content in ag.items():

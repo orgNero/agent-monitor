@@ -114,7 +114,7 @@ def _check_lane_sessions(docs, findings):
 
 def _briefs_source():
     """Briefs dir per server.ensure_links() precedence; None when unresolved."""
-    env = os.environ.get("AGENT_BOARD_BRIEFS") or os.environ.get("BOARD_BRIEFS")
+    env = os.environ.get("AGENT_MONITOR_BRIEFS") or os.environ.get("BOARD_BRIEFS")
     if env:
         return pathlib.Path(env).expanduser()
     try:

@@ -3,7 +3,7 @@ requires = ["hatchling>=1.21"]
 build-backend = "hatchling.build"
 
 [project]
-name = "agent-board"
+name = "agent-monitor"
 version = "0.1.0"
 description = "Workspace-wide agent status board CLI and hardened read-only HTTP monitor"
 readme = "README.md"
@@ -26,23 +26,23 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/orgNero/agent-board"
-Repository = "https://github.com/orgNero/agent-board"
+Homepage = "https://github.com/orgNero/agent-monitor"
+Repository = "https://github.com/orgNero/agent-monitor"
 
 [project.scripts]
-agent-board = "agent_board.cli:main"
+agent-monitor = "agent_monitor.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["agent_board"]
+packages = ["agent_monitor"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"index.html" = "agent_board/_assets/index.html"
-"brief.html" = "agent_board/_assets/brief.html"
-"ui" = "agent_board/_assets/ui"
+"index.html" = "agent_monitor/_assets/index.html"
+"brief.html" = "agent_monitor/_assets/brief.html"
+"ui" = "agent_monitor/_assets/ui"
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "/agent_board",
+  "/agent_monitor",
   "/board",
   "/index.html",
   "/brief.html",

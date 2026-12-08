@@ -90,7 +90,7 @@ def _abs(value: str | os.PathLike[str], base: Path) -> Path:
 
 def find_workspace() -> tuple[Path, Path]:
     """Return ``(workspace, default_board_root)``."""
-    env = os.environ.get("AGENT_BOARD_DIR") or os.environ.get("BOARD_DIR")
+    env = os.environ.get("AGENT_MONITOR_DIR") or os.environ.get("BOARD_DIR")
     if env:
         root = Path(env).expanduser().resolve()
         if (root / "project.json").is_file():
@@ -105,7 +105,7 @@ def find_workspace() -> tuple[Path, Path]:
             return base, base / ".team-status"
     die(
         f"no .team-status/project.json found from {cwd}; "
-        "set AGENT_BOARD_DIR or BOARD_DIR"
+        "set AGENT_MONITOR_DIR or BOARD_DIR"
     )
     raise AssertionError("unreachable")
 
@@ -564,7 +564,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     if repo_filter:
         board_cmd += ["--repo", repo_filter]
     board_env = dict(os.environ)
-    board_env["AGENT_BOARD_DIR"] = str(board_root)
+    board_env["AGENT_MONITOR_DIR"] = str(board_root)
     board_env.pop("BOARD_DIR", None)
 
     print("CLAIMS:")
@@ -860,7 +860,7 @@ def cmd_worktree_add(args: argparse.Namespace) -> int:
         if not board.exists():
             die(f"missing board helper at {board}", 1)
         board_env = dict(os.environ)
-        board_env["AGENT_BOARD_DIR"] = str(profile["board_root"])
+        board_env["AGENT_MONITOR_DIR"] = str(profile["board_root"])
         board_env.pop("BOARD_DIR", None)
         marked = subprocess.run(
             [sys.executable, str(board), "--batch", args.batch, "--worktree", args.lane, str(path)],
@@ -1146,7 +1146,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = _Parser(prog="wf", description="Deterministic agent-board workspace CLI.")
+    ap = _Parser(prog="wf", description="Deterministic agent-monitor workspace CLI.")
     sub = ap.add_subparsers(dest="command", required=True)
 
     pre = sub.add_parser("preflight", help="Print hard workspace/profile/repo facts.")

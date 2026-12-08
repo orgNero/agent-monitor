@@ -47,7 +47,7 @@ def _worktrees_root():
     The profile read is tolerant so a malformed profile never stops serve; this
     mirrors the briefs-link resolver rather than load_project_profile().
     """
-    env = os.environ.get("AGENT_BOARD_WORKTREES") or os.environ.get("BOARD_WORKTREES")
+    env = os.environ.get("AGENT_MONITOR_WORKTREES") or os.environ.get("BOARD_WORKTREES")
     if env:
         return pathlib.Path(env)
     try:

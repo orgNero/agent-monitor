@@ -18,14 +18,14 @@ from . import (
 )
 
 NAME = "antigravity"
-DEFAULT_TARGET = "~/.gemini/config/plugins/agent-board-workflows"
+DEFAULT_TARGET = "~/.gemini/config/plugins/agent-monitor-workflows"
 SKILL_REL = Path("skills") / "feature-brief"
 
 PLUGIN_MANIFEST = {
-    "name": "agent-board-workflows",
-    "displayName": "Agent Board Workflows",
+    "name": "agent-monitor-workflows",
+    "displayName": "Agent Monitor Workflows",
     "version": "1.0.0",
-    "description": "Multi-lane team and single-item ship workflows powered by agent-board.",
+    "description": "Multi-lane team and single-item ship workflows powered by agent-monitor.",
 }
 
 

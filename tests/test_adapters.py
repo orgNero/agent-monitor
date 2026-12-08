@@ -32,10 +32,10 @@ def _load_module(name, path):
 def _clean_board_env(sid_env=None):
     env = {
         k: v for k, v in os.environ.items()
-        if k not in ("AGENT_BOARD_SESSION_ID", "OPENCODE_SESSION_ID",
+        if k not in ("AGENT_MONITOR_SESSION_ID", "OPENCODE_SESSION_ID",
                      "CLAUDE_SESSION_ID", "CODEX_SESSION_ID",
                      "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
-                     "AGENT_BOARD_DIR", "BOARD_DIR")
+                     "AGENT_MONITOR_DIR", "BOARD_DIR")
     }
     if sid_env:
         env.update(sid_env)
@@ -744,10 +744,10 @@ class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
         self._run_board(
             "init", "--batch", self.batch, "--repo", "app",
             "--lanes", "A=EX-IDEA-017; B=BUG-99",
-            sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"},
+            sid_env={"AGENT_MONITOR_SESSION_ID": "lead_hook"},
         )
-        self._run_board("A=r", "--session", "A", "hook_a", sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"})
-        self._run_board("B=r", "--session", "B", "hook_b", sid_env={"AGENT_BOARD_SESSION_ID": "lead_hook"})
+        self._run_board("A=r", "--session", "A", "hook_a", sid_env={"AGENT_MONITOR_SESSION_ID": "lead_hook"})
+        self._run_board("B=r", "--session", "B", "hook_b", sid_env={"AGENT_MONITOR_SESSION_ID": "lead_hook"})
 
     def tearDown(self):
         self._teardown_board()

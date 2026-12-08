@@ -17,7 +17,7 @@ MAX_PULSE_HISTORY = 25
 TERMINAL_STATES = frozenset({"d", "e", "x"})
 DEFAULT_ITEM_RE = r"\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b"
 SESSION_ENV_VARS = (
-    "AGENT_BOARD_SESSION_ID",
+    "AGENT_MONITOR_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "CLAUDE_SESSION_ID",
     "CODEX_SESSION_ID",
@@ -49,7 +49,7 @@ _LOCK_FH = None
 
 
 def _resolve_root(invoked_file=None):
-    env = os.environ.get("AGENT_BOARD_DIR") or os.environ.get("BOARD_DIR")
+    env = os.environ.get("AGENT_MONITOR_DIR") or os.environ.get("BOARD_DIR")
     if env:
         return pathlib.Path(env).expanduser().resolve()
     invoked_parent = None
@@ -80,7 +80,7 @@ def configure_paths(invoked_file=None):
     INDEX_FILE = ROOT / "batches.json"
     LOCK = ROOT / ".lock"
     PID_FILE = ROOT / "pid"
-    ITEM_PREFIX_RE = re.compile(os.environ.get("AGENT_BOARD_ITEM_REGEX") or DEFAULT_ITEM_RE)
+    ITEM_PREFIX_RE = re.compile(os.environ.get("AGENT_MONITOR_ITEM_REGEX") or DEFAULT_ITEM_RE)
     return ROOT
 
 

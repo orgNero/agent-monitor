@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 BATCH_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-# Same shape as ``agent_board.state.DEFAULT_ITEM_RE``: multi-segment prefixes
+# Same shape as ``agent_monitor.state.DEFAULT_ITEM_RE``: multi-segment prefixes
 # (``EX-IDEA-036``) stay whole, and ``BUG-1,2`` expands to both ids.
 ITEM_RE = re.compile(r"\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b")
 CHAINED_RE = re.compile(r"chained\s+(?:on|off)\s+([A-Za-z0-9-]+)@([0-9a-f]{7,40})")

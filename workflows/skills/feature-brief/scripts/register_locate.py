@@ -8,7 +8,7 @@ Scans one-note-per-issue YAML frontmatter under either:
 Discovery, ID minting, brief/archive lookup, and legacy-archive provenance are all
 driven by a profile. An explicit ``--project-json``/``--vault-root`` always wins;
 only when neither is passed does the script look for a workspace profile via
-``AGENT_BOARD_DIR``/``BOARD_DIR`` or by walking ``.team-status/project.json`` upward
+``AGENT_MONITOR_DIR``/``BOARD_DIR`` or by walking ``.team-status/project.json`` upward
 from the current directory. There is no built-in vault default: outside any
 workspace the script still exits ``2``. Pure Python 3 stdlib; works on both WSL and
 native Windows.
@@ -93,11 +93,11 @@ def load_project_json(path: str) -> tuple[dict, Path]:
 def _discover_project_json() -> Path | None:
     """Find a workspace profile when no explicit source was given (never raises).
 
-    ``AGENT_BOARD_DIR``/``BOARD_DIR`` point either straight at ``.team-status`` or
+    ``AGENT_MONITOR_DIR``/``BOARD_DIR`` point either straight at ``.team-status`` or
     at the workspace that contains it and win over the upward walk, which starts at
     the current directory and visits every parent.
     """
-    for env_name in ("AGENT_BOARD_DIR", "BOARD_DIR"):
+    for env_name in ("AGENT_MONITOR_DIR", "BOARD_DIR"):
         raw = os.environ.get(env_name)
         if not raw or not raw.strip():
             continue

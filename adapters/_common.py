@@ -1,4 +1,4 @@
-"""Shared stdlib helpers for zero-token agent-board harness adapters.
+"""Shared stdlib helpers for zero-token agent-monitor harness adapters.
 
 Provides board/state discovery, active session target collection, secret-free
 milestone classification, normalized token/cache-metric extraction, clean-env
@@ -24,7 +24,7 @@ BLOCKED_DIRS = frozenset({"briefs", "worktrees", "__pycache__"})
 MAX_ACTIVITY_LEN = 160
 
 SESSION_ENV_VARS = (
-    "AGENT_BOARD_SESSION_ID",
+    "AGENT_MONITOR_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "CLAUDE_SESSION_ID",
     "CODEX_SESSION_ID",
@@ -61,9 +61,9 @@ def normalize_activity(text):
 def resolve_board_and_state(board_arg=None, prog="adapter"):
     if board_arg:
         board_bin = pathlib.Path(board_arg).expanduser()
-    elif os.environ.get("AGENT_BOARD_DIR") or os.environ.get("BOARD_DIR"):
+    elif os.environ.get("AGENT_MONITOR_DIR") or os.environ.get("BOARD_DIR"):
         state = pathlib.Path(
-            os.environ.get("AGENT_BOARD_DIR") or os.environ["BOARD_DIR"]
+            os.environ.get("AGENT_MONITOR_DIR") or os.environ["BOARD_DIR"]
         ).expanduser().resolve()
         cand = state / "board"
         board_bin = cand if cand.exists() else (pathlib.Path(__file__).resolve().parent.parent / "board")
@@ -431,7 +431,7 @@ def clean_env(state_dir):
         k: v for k, v in os.environ.items()
         if k not in SESSION_ENV_VARS and k != "BOARD_BATCH"
     }
-    env["AGENT_BOARD_DIR"] = str(state_dir)
+    env["AGENT_MONITOR_DIR"] = str(state_dir)
     return env
 
 

@@ -76,7 +76,7 @@ class WfFixture(unittest.TestCase):
         self.env = {
             key: value
             for key, value in os.environ.items()
-            if key not in ("AGENT_BOARD_DIR", "BOARD_DIR")
+            if key not in ("AGENT_MONITOR_DIR", "BOARD_DIR")
         }
         self.write_profile()
 
@@ -138,7 +138,7 @@ class WfFixture(unittest.TestCase):
 
     def run_board(self, *args, expect=None):
         env = dict(self.env)
-        env["AGENT_BOARD_DIR"] = str(self.state)
+        env["AGENT_MONITOR_DIR"] = str(self.state)
         proc = subprocess.run(
             [sys.executable, str(BOARD), *args],
             capture_output=True,
@@ -517,7 +517,7 @@ class WfTestCase(WfFixture):
 
     def test_worktree_add_records_board_lane(self):
         env = dict(self.env)
-        env["AGENT_BOARD_DIR"] = str(self.state)
+        env["AGENT_MONITOR_DIR"] = str(self.state)
         subprocess.run(
             [
                 sys.executable, str(self.state / "board"), "init",

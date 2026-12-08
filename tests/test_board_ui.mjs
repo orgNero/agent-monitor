@@ -412,7 +412,7 @@ describe('batch derivation, overlap detection & filtering', () => {
   const NOW = 1_700_000_000_000;
 
   it('normalizes repos and partitions batches into active, stale, and done', () => {
-    assert.deepEqual(normalizeRepos({ repo: 'agent-board', base: 'main@abc' }), { 'agent-board': 'main@abc' });
+    assert.deepEqual(normalizeRepos({ repo: 'agent-monitor', base: 'main@abc' }), { 'agent-monitor': 'main@abc' });
     assert.deepEqual(normalizeRepos({ repos: { a: 'main', b: 'dev' }, repo: 'ignored' }), { a: 'main', b: 'dev' });
 
     const detailMap = new Map([
@@ -493,7 +493,7 @@ describe('filterBatchesByQuery', () => {
     const list = [
       mk({
         batch: '20261207-0820', kind: 'team', title: 'Search filters', note: 'fix the board',
-        evidence: 'smoke test', items: ['EX-IDEA-005'], repos: { 'agent-board': 'main' },
+        evidence: 'smoke test', items: ['EX-IDEA-005'], repos: { 'agent-monitor': 'main' },
         lead_sessions: ['ses-lead-1'],
       }),
       mk({ batch: 'other', kind: 'ship', title: 'Unrelated', items: ['BUG-9'], repos: { 'other-repo': 'dev' } }),
@@ -503,7 +503,7 @@ describe('filterBatchesByQuery', () => {
     assert.deepEqual(filterBatchesByQuery(list, 'fix the').map(b => b.batch), ['20261207-0820']);
     assert.deepEqual(filterBatchesByQuery(list, 'smoke').map(b => b.batch), ['20261207-0820']);
     assert.deepEqual(filterBatchesByQuery(list, 'ex-idea').map(b => b.batch), ['20261207-0820']);
-    assert.deepEqual(filterBatchesByQuery(list, 'agent-board').map(b => b.batch), ['20261207-0820']);
+    assert.deepEqual(filterBatchesByQuery(list, 'agent-monitor').map(b => b.batch), ['20261207-0820']);
     assert.deepEqual(filterBatchesByQuery(list, 'ses-lead').map(b => b.batch), ['20261207-0820']);
     assert.deepEqual(filterBatchesByQuery(list, 'other-repo').map(b => b.batch), ['other']);
   });
@@ -894,7 +894,7 @@ describe('XSS escaping & path traversal hardening', () => {
   });
 
   it('validates worktreeRel and rejects traversal paths', () => {
-    assert.equal(worktreeRel('/home/u/repos/.worktrees/agent-board/20261206/EX-IDEA-045/'), 'agent-board/20261206/EX-IDEA-045');
+    assert.equal(worktreeRel('/home/u/repos/.worktrees/agent-monitor/20261206/EX-IDEA-045/'), 'agent-monitor/20261206/EX-IDEA-045');
     assert.equal(worktreeRel('C:\\repos\\.worktrees\\foo\\bar'), 'foo/bar');
     assert.equal(worktreeRel('/home/u/repos/plain-dir'), '');
     assert.equal(worktreeRel('/home/u/repos/.worktrees/foo/../secret'), '');

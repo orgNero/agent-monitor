@@ -1,4 +1,4 @@
-// agent-board workflow permissions snippet.
+// agent-monitor workflow permissions snippet.
 //
 // Merge the block below into your own ~/.config/opencode/opencode.jsonc by
 // hand. workflows/install.py never writes opencode.jsonc: it only manages the

@@ -80,7 +80,7 @@ def read_status(board_root: Path, batch: str) -> dict:
 
 
 def extract_items(text: str) -> list[str]:
-    """Mirror ``agent_board.state.extract_item_ids`` (``BUG-1,2`` -> both ids)."""
+    """Mirror ``agent_monitor.state.extract_item_ids`` (``BUG-1,2`` -> both ids)."""
     found: set[str] = set()
     for match in ITEM_RE.finditer(text or ""):
         prefix = match.group(1).upper()
@@ -368,7 +368,7 @@ def refresh_pointer(
         print(f"PLAN: board --batch {batch} --brief {lane['id']} {dest}")
         return True, None
     env = dict(os.environ)
-    env["AGENT_BOARD_DIR"] = str(board_root)
+    env["AGENT_MONITOR_DIR"] = str(board_root)
     env.pop("BOARD_DIR", None)
     proc = subprocess.run(command, capture_output=True, text=True, env=env)
     if proc.returncode != 0:

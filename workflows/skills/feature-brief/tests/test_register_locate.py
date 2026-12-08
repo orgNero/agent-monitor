@@ -41,7 +41,7 @@ def chdir(path: os.PathLike | str):
 @contextlib.contextmanager
 def clean_board_env(**overrides: str):
     """Drop ambient discovery env vars so cwd-discovery tests stay deterministic."""
-    keys = ("AGENT_BOARD_DIR", "BOARD_DIR")
+    keys = ("AGENT_MONITOR_DIR", "BOARD_DIR")
     saved = {key: os.environ.get(key) for key in keys}
     for key in keys:
         os.environ.pop(key, None)
@@ -194,7 +194,7 @@ class RegisterLocateTest(unittest.TestCase):
             self.assertIn("[Issue Note]", cap.out)
             self.assertIn("BUG-001", cap.out)
 
-    def test_agent_board_dir_env_wins_over_cwd_walk(self):
+    def test_agent_monitor_dir_env_wins_over_cwd_walk(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as other:
             workspace = Path(td)
             state = workspace / ".team-status"
@@ -205,8 +205,8 @@ class RegisterLocateTest(unittest.TestCase):
                 encoding="utf-8",
             )
             for raw in (str(workspace), str(state)):
-                with self.subTest(agent_board_dir=raw):
-                    with clean_board_env(AGENT_BOARD_DIR=raw), chdir(other):
+                with self.subTest(agent_monitor_dir=raw):
+                    with clean_board_env(AGENT_MONITOR_DIR=raw), chdir(other):
                         rc, cap = self.run_main(["BUG-001"])
                     self.assertEqual(rc, 0, cap.err)
                     self.assertIn("BUG-001", cap.out)

@@ -74,8 +74,8 @@ def ensure_links():
     src = None
     profile_src = False
     root_file = state.ROOT / "briefs-root"
-    if os.environ.get("AGENT_BOARD_BRIEFS") or os.environ.get("BOARD_BRIEFS"):
-        src = pathlib.Path(os.environ.get("AGENT_BOARD_BRIEFS") or os.environ["BOARD_BRIEFS"])
+    if os.environ.get("AGENT_MONITOR_BRIEFS") or os.environ.get("BOARD_BRIEFS"):
+        src = pathlib.Path(os.environ.get("AGENT_MONITOR_BRIEFS") or os.environ["BOARD_BRIEFS"])
     else:
         src = _profile_briefs_dir()
         profile_src = src is not None
@@ -271,7 +271,7 @@ def _is_board_pid(pid):
             cmdline = r.stdout
         except (OSError, subprocess.SubprocessError):
             return False
-    return ("_httpd" in cmdline and "board" in cmdline) or ("http.server" in cmdline and ".team-status" in cmdline)
+    return ("_httpd" in cmdline and ("agent_monitor" in cmdline or "board" in cmdline)) or ("http.server" in cmdline and ".team-status" in cmdline)
 
 
 def stop_server():
@@ -371,12 +371,12 @@ def _ensure_server(restart=False, exclude_batch=None):
             state.die("no free port in 8765-8775")
         port_file.write_text(str(port) + "\n")
         env = dict(os.environ)
-        env["AGENT_BOARD_DIR"] = str(state.ROOT)
+        env["AGENT_MONITOR_DIR"] = str(state.ROOT)
         board_script = state.CODE_DIR / "board"
         cmd = (
             [sys.executable, str(board_script), "_httpd", str(port)]
             if board_script.is_file()
-            else [sys.executable, "-m", "agent_board", "_httpd", str(port)]
+            else [sys.executable, "-m", "agent_monitor", "_httpd", str(port)]
         )
         subprocess.Popen(
             cmd,

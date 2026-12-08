@@ -81,7 +81,7 @@ class InstallerTest(unittest.TestCase):
         return {"register-locate", "brief-check"}
 
     def backup_dirs(self):
-        return sorted(self.target.glob(".agent-board-backup-*"))
+        return sorted(self.target.glob(".agent-monitor-backup-*"))
 
     def test_fresh_install_renders_files_and_links_shared_entries(self):
         proc = self.run_installer()
@@ -226,7 +226,7 @@ class InstallerTest(unittest.TestCase):
         foreign_wf = self.target / "wf"
         foreign_wf.unlink()
         foreign_wf.symlink_to(outside)
-        backup_marker = self.target / ".agent-board-backup-manual" / "note.txt"
+        backup_marker = self.target / ".agent-monitor-backup-manual" / "note.txt"
         backup_marker.parent.mkdir()
         backup_marker.write_text("BACKUP", encoding="utf-8")
 
@@ -279,7 +279,7 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("FAIL commands/team.md", err.getvalue())
             self.assertIn("target resolves inside workflows/", err.getvalue())
-            self.assertEqual(list(target.glob(".agent-board-backup-*")), [])
+            self.assertEqual(list(target.glob(".agent-monitor-backup-*")), [])
             self.assertFalse((target_commands / "team.md").exists())
 
             out, err = io.StringIO(), io.StringIO()
@@ -325,7 +325,7 @@ class InstallerTest(unittest.TestCase):
             self.assertTrue((self.target / rel).is_file(), rel)
 
         manifest = json.loads((self.target / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["name"], "agent-board-workflows")
+        self.assertEqual(manifest["name"], "agent-monitor-workflows")
         self.assertEqual(manifest["version"], "1.0.0")
 
         team_skill = (self.target / "skills" / "team" / "SKILL.md").read_text(encoding="utf-8")

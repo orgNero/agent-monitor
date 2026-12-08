@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render and install agent-board workflows for a target harness (stdlib only).
+"""Render and install agent-monitor workflows for a target harness (stdlib only).
 
 Usage:
     install.py [--harness opencode|antigravity] [--target DIR] [--bin-dir DIR|--no-bin] [--tier-model TIER=MODEL ...] [--dry-run]
@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / "workflows"
-BACKUP_PREFIX = ".agent-board-backup-"
+BACKUP_PREFIX = ".agent-monitor-backup-"
 VALID_TIERS = ("fast", "default")
 DEFAULT_BIN_DIR = Path("~/.local/bin")
 # Harness-neutral helper CLIs, linked by name into a PATH directory so prompts and
@@ -374,7 +374,7 @@ def _parse_tier_models(raw_items: list[str], ap: argparse.ArgumentParser) -> dic
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="Render and install agent-board workflows for a target harness."
+        description="Render and install agent-monitor workflows for a target harness."
     )
     ap.add_argument(
         "--harness",

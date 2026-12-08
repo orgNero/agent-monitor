@@ -1,4 +1,4 @@
-"""Module entrypoint for `python3 -m agent_board`."""
+"""Module entrypoint for `python3 -m agent_monitor`."""
 import sys
 
 from . import cli, state

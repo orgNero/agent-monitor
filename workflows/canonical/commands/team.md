@@ -15,7 +15,7 @@ exclude any item IDs already claimed by another active team (flagging any
 same-repo overlap), map file overlaps (flat vs chained vs 2-level pair-merge),
 split every cross-repo item into one repo-sliced lane per repo (one shared
 brief, one fresh implementer per slice),
-verify partition coverage deterministically with `register_locate.py
+verify partition coverage deterministically with `register-locate
 --check-partition` when IDs/ranges are scoped, propose a batch (listing any
 overflow under `Deferred`), and ask me to select items. Treat a `wf preflight`
 exit of `2` as fail-closed: stop and ask. Do not brief or implement anything

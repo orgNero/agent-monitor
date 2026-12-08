@@ -1,6 +1,6 @@
 # Bug / Drift Implementation Brief Template
 
-Write the brief to `<briefs_dir>/BUG-XXX.md` (or `BUG-XXX-<repo>.md` for sequenced cross-repo splits). Target **≤ 8–10 KB**: use `path:symbol():L1-L2` pointers and crisp deltas rather than pasting code or artifact dumps. Fill `<ISSUE_NOTE_PATH>` with the note path under `<issues_root>` (`nested` or `flat`) from `register_locate.py --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`. Omit `Issue Note Update` when close-out is deferred (e.g., `/team`).
+Write the brief to `<briefs_dir>/BUG-XXX.md` (or `BUG-XXX-<repo>.md` for sequenced cross-repo splits). Target **≤ 8–10 KB**: use `path:symbol():L1-L2` pointers and crisp deltas rather than pasting code or artifact dumps. Fill `<ISSUE_NOTE_PATH>` with the note path under `<issues_root>` (`nested` or `flat`) from `register-locate --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`. Omit `Issue Note Update` when close-out is deferred (e.g., `/team`).
 
 ```markdown
 ---

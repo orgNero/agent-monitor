@@ -28,6 +28,34 @@ class Captured:
         self.err = err
 
 
+@contextlib.contextmanager
+def chdir(path: os.PathLike | str):
+    old = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(old)
+
+
+@contextlib.contextmanager
+def clean_board_env(**overrides: str):
+    """Drop ambient discovery env vars so cwd-discovery tests stay deterministic."""
+    keys = ("AGENT_BOARD_DIR", "BOARD_DIR")
+    saved = {key: os.environ.get(key) for key in keys}
+    for key in keys:
+        os.environ.pop(key, None)
+    os.environ.update(overrides)
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def write_note(path: Path, item_id: str, **fields: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     fm = {"id": item_id, "kind": "bug", "state": "open", "severity": "medium", "summary": "x"}
@@ -142,10 +170,55 @@ class RegisterLocateTest(unittest.TestCase):
 
     def test_fail_closed_without_vault_or_profile(self):
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
-            main(["--next-id"])
+        with tempfile.TemporaryDirectory() as td, clean_board_env(), chdir(td):
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                main(["--next-id"])
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("pass --project-json or --vault-root", err.getvalue())
+
+    def test_discovers_project_json_upward_from_cwd(self):
+        with tempfile.TemporaryDirectory() as td:
+            workspace = Path(td) / "workspace"
+            state = workspace / ".team-status"
+            state.mkdir(parents=True)
+            write_note(workspace / "issues" / "bugs" / "BUG-001 — a.md", "BUG-001")
+            (state / "project.json").write_text(
+                json.dumps({"issues": {"root": "issues", "layout": "flat"}}),
+                encoding="utf-8",
+            )
+            deep = workspace / "deep" / "nested"
+            deep.mkdir(parents=True)
+            with clean_board_env(), chdir(deep):
+                rc, cap = self.run_main(["BUG-001"])
+            self.assertEqual(rc, 0, cap.err)
+            self.assertIn("[Issue Note]", cap.out)
+            self.assertIn("BUG-001", cap.out)
+
+    def test_agent_board_dir_env_wins_over_cwd_walk(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as other:
+            workspace = Path(td)
+            state = workspace / ".team-status"
+            state.mkdir(parents=True)
+            write_note(workspace / "issues" / "bugs" / "BUG-001 — a.md", "BUG-001")
+            (state / "project.json").write_text(
+                json.dumps({"issues": {"root": "issues", "layout": "flat"}}),
+                encoding="utf-8",
+            )
+            for raw in (str(workspace), str(state)):
+                with self.subTest(agent_board_dir=raw):
+                    with clean_board_env(AGENT_BOARD_DIR=raw), chdir(other):
+                        rc, cap = self.run_main(["BUG-001"])
+                    self.assertEqual(rc, 0, cap.err)
+                    self.assertIn("BUG-001", cap.out)
+
+    def test_no_profile_outside_workspace_exits_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            with clean_board_env(), chdir(td):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                    main(["--next-id"])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("searched", err.getvalue())
 
     def test_next_id_empty_prefixes_returns_2(self):
         with tempfile.TemporaryDirectory() as td:

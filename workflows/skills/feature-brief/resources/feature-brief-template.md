@@ -1,6 +1,6 @@
 # Feature / EX-IDEA Implementation Brief Template
 
-Write the brief to `<briefs_dir>/<EX-IDEA-XXX>.md` (or `<feature>-brief.md`, with `-<repo>` suffix for sequenced multi-repo work). Target **≤ 8–10 KB**: use `path:symbol():L1-L2` pointers and crisp deltas rather than pasting code or fixture dumps. Fill `<IDEA_NOTE_PATH>` with the note path under `<issues_root>` (`nested` or `flat`) from `register_locate.py --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`. Omit `Issue Note Update` if no idea note tracks this work or close-out is deferred (e.g., `/team`).
+Write the brief to `<briefs_dir>/<EX-IDEA-XXX>.md` (or `<feature>-brief.md`, with `-<repo>` suffix for sequenced multi-repo work). Target **≤ 8–10 KB**: use `path:symbol():L1-L2` pointers and crisp deltas rather than pasting code or fixture dumps. Fill `<IDEA_NOTE_PATH>` with the note path under `<issues_root>` (`nested` or `flat`) from `register-locate --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`. Omit `Issue Note Update` if no idea note tracks this work or close-out is deferred (e.g., `/team`).
 
 ```markdown
 ---

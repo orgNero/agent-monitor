@@ -19,6 +19,8 @@ if str(WORKFLOWS) not in sys.path:
 
 from adapters import GENERATED_MARKER  # noqa: E402
 
+_BIN_SENTINEL = object()
+
 
 def expected_opencode_rendered():
     rels = [
@@ -56,17 +58,27 @@ class InstallerTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.target = pathlib.Path(self._td.name)
+        # Never let a test write the real ~/.local/bin.
+        self.bindir = self.target / "bin"
 
     def tearDown(self):
         self._td.cleanup()
 
-    def run_installer(self, *args):
+    def run_installer(self, *args, bin_dir=_BIN_SENTINEL):
+        cmd = [sys.executable, str(INSTALLER), "--target", str(self.target)]
+        if bin_dir is _BIN_SENTINEL:
+            bin_dir = self.bindir
+        if bin_dir is not None:
+            cmd.extend(["--bin-dir", str(bin_dir)])
         return subprocess.run(
-            [sys.executable, str(INSTALLER), "--target", str(self.target), *args],
+            [*cmd, *args],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def expected_cli_links(self):
+        return {"register-locate", "brief-check"}
 
     def backup_dirs(self):
         return sorted(self.target.glob(".agent-board-backup-*"))
@@ -87,7 +99,11 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(dest.resolve(), src.resolve())
         self.assertEqual(self.backup_dirs(), [])
         self.assertIn("WRITE commands/team.md", proc.stdout)
-        self.assertIn("LINK wf", proc.stdout)
+        self.assertIn(f"LINK {self.target / 'wf'}", proc.stdout)
+        for name in self.expected_cli_links():
+            link = self.bindir / name
+            self.assertTrue(link.is_symlink(), name)
+            self.assertTrue(os.access(link, os.X_OK), name)
         lead_text = (self.target / "agents" / "lead.md").read_text(encoding="utf-8")
         self.assertIn("browser.tabs.open({url})", lead_text)
         self.assertIn("`sessionID`", lead_text)
@@ -170,12 +186,16 @@ class InstallerTest(unittest.TestCase):
         proc = self.run_installer("--check")
         self.assertEqual(proc.returncode, 1)
         self.assertIn("UNMANAGED commands/team.md", proc.stdout)
-        self.assertIn("WRONG-TARGET wf", proc.stdout)
+        self.assertIn(f"WRONG-TARGET {self.target / 'wf'}", proc.stdout)
 
         self.assertEqual(self.run_installer().returncode, 0)
         ok_proc = self.run_installer("--check")
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
-        total = len(expected_opencode_rendered()) + len(expected_symlinks())
+        total = (
+            len(expected_opencode_rendered())
+            + len(expected_symlinks())
+            + len(self.expected_cli_links())
+        )
         self.assertIn(f"CHECK: OK ({total} items)", ok_proc.stdout)
 
     def test_dry_run_changes_nothing(self):
@@ -187,11 +207,12 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("WRITE commands/team.md", proc.stdout)
         self.assertIn("BACKUP commands/team.md", proc.stdout)
-        self.assertIn("LINK wf", proc.stdout)
+        self.assertIn(f"LINK {self.target / 'wf'}", proc.stdout)
         self.assertEqual(team.read_text(encoding="utf-8"), "OLD TEAM")
         self.assertFalse((self.target / "commands" / "ship.md").exists())
         self.assertFalse((self.target / "agents").exists())
         self.assertEqual(self.backup_dirs(), [])
+        self.assertFalse(self.bindir.exists())
 
     def test_uninstall_removes_only_managed_files_and_links(self):
         self.assertEqual(self.run_installer().returncode, 0)
@@ -213,8 +234,11 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("REMOVE commands/team.md", proc.stdout)
         self.assertIn("SKIP agents/lead.md", proc.stdout)
-        self.assertIn("SKIP wf", proc.stdout)
-        self.assertIn("UNLINK skills/feature-brief", proc.stdout)
+        self.assertIn(f"SKIP {self.target / 'wf'}", proc.stdout)
+        self.assertIn(
+            f"UNLINK {self.target / 'skills' / 'feature-brief'}", proc.stdout
+        )
+        self.assertIn(f"UNLINK {self.bindir / 'register-locate'}", proc.stdout)
         self.assertFalse((self.target / "commands" / "team.md").exists())
         self.assertFalse((self.target / "agents" / "implementer.md").exists())
         self.assertFalse((self.target / "skills" / "feature-brief").is_symlink())
@@ -274,12 +298,12 @@ class InstallerTest(unittest.TestCase):
 
         proc = self.run_installer("--check")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("WRONG-TARGET wf", proc.stdout)
+        self.assertIn(f"WRONG-TARGET {self.target / 'wf'}", proc.stdout)
         self.assertNotIn("Traceback", proc.stderr)
 
         proc = self.run_installer("--uninstall")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("SKIP wf", proc.stdout)
+        self.assertIn(f"SKIP {self.target / 'wf'}", proc.stdout)
         self.assertTrue(wf_dest.is_symlink())
         self.assertEqual(os.readlink(wf_dest), "wf")
 
@@ -326,7 +350,11 @@ class InstallerTest(unittest.TestCase):
 
         chk = self.run_installer("--harness", "antigravity", "--check")
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
-        total = len(expected_antigravity_rendered()) + len(expected_symlinks())
+        total = (
+            len(expected_antigravity_rendered())
+            + len(expected_symlinks())
+            + len(self.expected_cli_links())
+        )
         self.assertIn(f"CHECK: OK ({total} items)", chk.stdout)
 
         uninst = self.run_installer("--harness", "antigravity", "--uninstall")
@@ -358,6 +386,74 @@ class InstallerTest(unittest.TestCase):
     def test_dry_run_with_check_is_rejected(self):
         proc = self.run_installer("--dry-run", "--check")
         self.assertEqual(proc.returncode, 2)
+
+    def test_path_clis_link_and_run_from_foreign_cwd(self):
+        proc = self.run_installer()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        foreign = self.target / "foreign-cwd"
+        foreign.mkdir()
+
+        checker = subprocess.run(
+            [str(self.bindir / "brief-check"), "--help"],
+            cwd=foreign,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(checker.returncode, 0, checker.stdout + checker.stderr)
+
+        locate = subprocess.run(
+            [
+                str(self.bindir / "register-locate"),
+                "--check-partition",
+                "--requested",
+                "BUG-1",
+                "--lanes",
+                "A=BUG-1",
+            ],
+            cwd=foreign,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(locate.returncode, 0, locate.stdout + locate.stderr)
+        self.assertIn("PARTITION OK", locate.stdout)
+
+    def test_no_bin_skips_path_links_and_conflicts_with_bin_dir(self):
+        proc = self.run_installer("--no-bin", bin_dir=None)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(self.bindir.exists())
+
+        chk = self.run_installer("--check", "--no-bin", bin_dir=None)
+        self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
+        total = len(expected_opencode_rendered()) + len(expected_symlinks())
+        self.assertIn(f"CHECK: OK ({total} items)", chk.stdout)
+
+        conflict = self.run_installer(
+            "--no-bin", "--bin-dir", str(self.bindir), bin_dir=None
+        )
+        self.assertEqual(conflict.returncode, 2)
+
+    def test_check_reports_missing_cli_link(self):
+        self.assertEqual(self.run_installer().returncode, 0)
+        (self.bindir / "brief-check").unlink()
+
+        chk = self.run_installer("--check")
+        self.assertEqual(chk.returncode, 1)
+        self.assertIn(f"MISSING {self.bindir / 'brief-check'}", chk.stdout)
+
+    def test_uninstall_unlinks_clis_and_leaves_foreign_bin_file(self):
+        self.assertEqual(self.run_installer().returncode, 0)
+        foreign = self.bindir / "brief-check"
+        foreign.unlink()
+        foreign.write_text("foreign", encoding="utf-8")
+
+        proc = self.run_installer("--uninstall")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(f"UNLINK {self.bindir / 'register-locate'}", proc.stdout)
+        self.assertIn(f"SKIP {self.bindir / 'brief-check'}", proc.stdout)
+        self.assertFalse((self.bindir / "register-locate").is_symlink())
+        self.assertEqual(foreign.read_text(encoding="utf-8"), "foreign")
 
 
 if __name__ == "__main__":

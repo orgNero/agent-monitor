@@ -36,8 +36,10 @@ register) live under `repos` in that profile.
 Bind `$SKILL_DIR` to the `feature-brief` skill installed beside the `wf` CLI you
 invoke: `SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"`, where
 `$WF` is the `wf` script path the harness installed (`install.py` links both into
-the same target; never inline a skill script path). Every `feature-brief` script
-below runs as `python3 "$SKILL_DIR/scripts/<name>.py"`.
+the same target; never inline a skill script path). Both helper scripts below run
+as the PATH CLIs `register-locate` and `brief-check`, which `install.py` links into
+`~/.local/bin` (`--bin-dir DIR` to change it); the fallback form is
+`python3 "$SKILL_DIR/scripts/<name>.py"`.
 
 ## Conventions
 
@@ -56,8 +58,9 @@ below runs as `python3 "$SKILL_DIR/scripts/<name>.py"`.
   Never create a worktree from a moving `HEAD` reference; always use the pinned
   sha (or, for a chained lane, its predecessor lane's pinned commit sha).
 - **Pipelined Phase 1 → Phase 2 (no barrier):** Phase 2 starts per lane as soon
-  as that lane's brief is `READY` (or `BRIEF: direct` is approved, including an
-  operator-opted `direct:<lane>` lane) — never wait
+  as that lane's brief is `READY`, a `STATUS: DIRECT` auto-direct arrives, or
+  `BRIEF: direct` is approved (including an operator-opted `direct:<lane>`
+  lane) — never wait
   for other lanes' briefs to finish. Concurrency caps are **per-stage and
   independent**: at most 4 concurrent `brief-writer`s and 4 concurrent
   `implementer`s at the same time. When a child finishes, immediately promote
@@ -205,7 +208,7 @@ status, target repo(s), one-line scope, target files, and its overlap topology:
   deterministic coverage check **before** prompting the operator:
 
 ```bash
-python3 "$SKILL_DIR/scripts/register_locate.py" --check-partition \
+register-locate --check-partition \
   --requested "<ids-or-ranges>" \
   --lanes "A=...; B=..." \
   --deferred "<deferred-ids-or-empty>"
@@ -224,7 +227,11 @@ first option `All proposed items` (reporting the exact `assigned N + deferred M
 deferred IDs). If the command text already names IDs or a repo, restrict to
 those and say so. A selected lane can skip briefing by appending
 `direct:<lane>` to the selection answer — only for a known, mechanical
-single-repo edit; `AUD` still audits it. Wait for the selection before starting.
+single-repo edit; `AUD` still audits it. Annotate every candidate whose open
+note names `<= 2` concrete target files and a deterministic scope as
+`(suggest direct:<lane>)`: accepting a suggestion is still operator-confirmed
+(never selected by default, never auto-applied) and remains `AUD`-audited.
+Wait for the selection before starting.
 
 ## Phase 1 — Briefs (parallel, pipelined into Phase 2)
 
@@ -238,6 +245,17 @@ single-repo edit; `AUD` still audits it. Wait for the selection before starting.
    4-brief-writer cap (a direct lane consumes only an implementer slot).
    Forensics are not skipped — the note is read and anchors verified before
    handoff — and `AUD` stays mandatory against that same inline spec.
+
+   **`STATUS: DIRECT` (post-forensics auto-direct):** when a child returns
+   `STATUS: DIRECT`, do not ask the operator. Record
+   `$BOARD --brief <lane> direct --note <lane> "auto-direct: <scope>"`, carry
+   the returned `SCOPE`, `TARGET-FILES`, `EVIDENCE`, and `BEHAVIORAL-DELTA` into
+   the Phase 2 implementer prompt and the lane closeout file
+   (`$BOARD_ROOT/<batch>/closeout/<lane>.md`), then promote the lane immediately
+   under the normal 4-implementer cap. The inline spec lands in the board note,
+   the implementer prompt, the closeout file, and the `reviewer` `AUD` prompt —
+   a direct lane has no archived brief, so those four are its audit trail. No
+   operator question, ever.
 
    Launch one `brief-writer` per selected Wave 1 item (flat lanes, pair-merge
    leaves, and the first lane of any chain), up to the 4-brief-writer cap (leave
@@ -258,10 +276,12 @@ single-repo edit; `AUD` still audits it. Wait for the selection before starting.
      implementer can read only its section plus the shared header. Track the
      brief-writer on the first slice lane; on `READY`, set the same `--brief`
      on every slice lane.
-2. Each child returns `STATUS: READY` or `STATUS: QUESTION` in its fixed shape.
-   - **On `STATUS: READY`, enter Phase 2 for that lane immediately** (no phase
-     barrier — do **not** wait for other lanes' briefs to finish). If fewer than
-     4 implementers are running, create its worktree, launch `implementer`, and
+2. Each child returns `STATUS: READY`, `STATUS: QUESTION`, or `STATUS: DIRECT`
+   in its fixed shape.
+   - **On `STATUS: READY` or `STATUS: DIRECT`, enter Phase 2 for that lane
+     immediately** (no phase barrier — do **not** wait for other lanes' briefs
+     to finish). If fewer than 4 implementers are running, create its worktree,
+     launch `implementer`, and
      move the lane `b` → `r` in the same turn; otherwise mark it `w`
      (`brief-ready`) and promote it as soon as an implementer slot frees up.
    - Refill any freed `brief-writer` slot from queued (`q`) eligible lanes.
@@ -271,15 +291,17 @@ single-repo edit; `AUD` still audits it. Wait for the selection before starting.
    them with {{ASK_FORKS}} (one question per fork, options as labelled
    choices plus your recommendation), and {{CHILD_QA_CONTINUATION}}. Never hold
    a `READY` lane waiting on another lane's `QUESTION`.
-4. `STATUS: QUESTION` from the Scope Triage Gate is the same relay: ask whether to
-   skip the brief and implement directly. Record the choice per item. If the
-   operator chooses direct implementation, keep the child's `SCOPE`,
-   `TARGET-FILES`, and `EVIDENCE` block as the inline spec, mark the item
+4. `STATUS: QUESTION` from Scope Triage Stage 2 is the operator path for a
+   small-but-risky change: relay whether to skip the brief and implement
+   directly. Record the choice per item. If the operator chooses direct
+   implementation, keep the child's `SCOPE`, `TARGET-FILES`, `EVIDENCE`, and
+   `BEHAVIORAL-DELTA` block as the inline spec, mark the item
    `BRIEF: direct`, set `--brief <lane> direct` on the board, and enter Phase 2
-   immediately (same slot rules as `STATUS: READY`). This relayed path and the
-   operator-opted `direct:<lane>` path converge on the same Phase 2 prompt
-   shape; persist the inline spec with
-   `--note <lane> "operator-direct: <scope>"` so Phase 3 can hand it to
+   immediately (same slot rules as `STATUS: READY`). This relayed path, the
+   operator-opted `direct:<lane>` path, and auto-direct converge on the same
+   Phase 2 prompt shape, distinguished only by the note prefix: persist the
+   inline spec with `--note <lane> "operator-direct: <scope>"` for operator
+   choices (auto-direct lanes use `auto-direct:`) so Phase 3 can hand it to
    `reviewer`.
 5. Mark an item failed if the child errors twice on the same blocker; continue the
    rest and report it.

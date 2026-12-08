@@ -126,6 +126,42 @@ class PromptReadBudgetMarkersTest(unittest.TestCase):
                 )
 
 
+class PromptEconomyAndDirectMarkersTest(unittest.TestCase):
+    """Stable markers for EX-IDEA-038 auto-direct triage and EX-IDEA-043 budget."""
+
+    MARKERS = {
+        "workflows/skills/feature-brief/SKILL.md": (
+            "Stage 1 (intake, read-only)",
+            "Stage 2 (post-forensics)",
+            "STATUS: DIRECT",
+        ),
+        "workflows/canonical/roles/brief-writer.md": (
+            "STATUS: DIRECT",
+            "stop-and-escalate",
+            "grep -n",
+        ),
+        "workflows/canonical/roles/lead.md": ("auto-direct:", "(suggest direct:"),
+        "workflows/canonical/roles/shipper.md": ("auto-direct:",),
+    }
+
+    def test_markers(self):
+        for rel, markers in self.MARKERS.items():
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                for marker in markers:
+                    self.assertIn(
+                        marker,
+                        text,
+                        f"{rel} is missing triage marker {marker!r}",
+                    )
+
+    def test_brief_writer_step_budget(self):
+        meta, _body = parse_frontmatter(
+            REPO_DIR / "workflows/canonical/roles/brief-writer.md"
+        )
+        self.assertLessEqual(int(meta["max_steps"]), 40)
+
+
 ALL_PROMPTS = PROMPTS + (
     "workflows/canonical/roles/brief-writer.md",
     "workflows/canonical/roles/implementer.md",
@@ -180,19 +216,49 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
                     f"{rel} inlines a feature-brief script path",
                 )
 
-    def test_skill_scripts_use_resolved_skill_dir(self):
+    def test_helper_clis_are_named_and_skill_dir_fallback_is_scoped(self):
         for rel in (
             "workflows/canonical/roles/lead.md",
-            "workflows/canonical/roles/brief-writer.md",
             "workflows/canonical/roles/register-sync.md",
+            "workflows/canonical/roles/shipper.md",
+            "workflows/canonical/commands/team.md",
         ):
             text = (REPO_DIR / rel).read_text(encoding="utf-8")
             with self.subTest(rel=rel):
                 self.assertIn(
-                    "$SKILL_DIR/scripts/",
+                    "register-locate",
                     text,
-                    f"{rel} does not resolve feature-brief scripts via $SKILL_DIR",
+                    f"{rel} does not name the register-locate PATH CLI",
                 )
+        brief_writer = (
+            REPO_DIR / "workflows" / "canonical" / "roles" / "brief-writer.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "brief-check",
+            brief_writer,
+            "brief-writer.md does not name the brief-check PATH CLI",
+        )
+
+        # `$SKILL_DIR` survives only as the documented fallback in these two.
+        fallback_owners = {
+            "workflows/canonical/roles/lead.md",
+            "workflows/canonical/roles/brief-writer.md",
+        }
+        for rel in ALL_PROMPTS:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                if rel in fallback_owners:
+                    self.assertIn(
+                        "$SKILL_DIR/scripts/",
+                        text,
+                        f"{rel} lost the documented $SKILL_DIR fallback",
+                    )
+                else:
+                    self.assertNotIn(
+                        "$SKILL_DIR/scripts/",
+                        text,
+                        f"{rel} still reaches helper scripts via $SKILL_DIR",
+                    )
 
     def test_gate_commands_are_profile_or_repo_declared(self):
         for rel in (

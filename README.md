@@ -23,6 +23,8 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Machine-Readable Reads & Dry-Run Previews:** `board show --json` and `board check --json` print one parseable JSON line (`schema_version: 1`); every mutating command accepts `--dry-run` to run all validation and print the writes it *would* perform without touching `.team-status/` (`--dry-run --json` gives the same preview as one JSON line).
 - **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, a first-class `collector` verdict (watcher running, last-poll freshness, live batches/lanes, and running lanes with no recorded `--session`, with the exact fix command), lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
 - **Read-Only Digest (`board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]`):** renders a time window of history as a standup (per-batch lanes, events, decisions, notes) or a retro (Summary / Shipped / Failed / Decisions / Still open / Notes), or one JSON line; strictly read-only, so it never writes or touches `status.json`, `batches.json`, `sessions.json`, `current`, or `.lock`.
+- **Compare Runs (`board compare <batchA> <batchB> [--md] [--json]`):** read-only side-by-side diff of two runs — kind/title/base pins, per-state lane counts, completed/failed totals, token rollups, elapsed time, decisions, and evidence SHAs — with shared repos/items flagged (`*`) and counted once instead of twice.
+- **Cycle-Time Analytics (`board stats [--since V] [--until V] [--json]`):** read-only per-state cycle time (mean / median / p90 over closed intervals), lane throughput per day, stuck-lane counts at the 15-minute threshold, and a separate elapsed-so-far bucket for unfinished lanes.
 - **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
 ---
@@ -85,6 +87,8 @@ Read commands accept `--json` and print exactly one JSON line on stdout (nothing
 - `board show [--md] [--json]` — `{"schema_version":1,"command":"show","batch",...,"lanes",...,"stats":{"lanes","states","items","repos"}}`. Lane objects, `decisions`, and `notes` are the verbatim `status.json` values; `budget`/`budget_cost`/`budget_state`/`usage` appear only when the batch has them. `--md` and `--json` are mutually exclusive.
 - `board check [--items "..."] [--json]` — `{"schema_version":1,"command":"check","ok","active","stale","requested","conflicts","alerts"}`. The exit code is preserved (`1` on a live item conflict), and `ok` mirrors `not conflicts.items`.
 - `board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]` — `{"schema_version":1,"command":"digest","format","now","since","until","since_arg","until_arg","all","batch_filter","counts","batches"}`: the window-filtered batches with lanes (sorted by id), newest-first events (adjacent pulses collapsed to one row with `count`/`first_at`/`last_at`), lane/batch token deltas, and decisions/notes anchored to real timestamps. Strictly read-only.
+- `board compare <batchA> <batchB> [--md] [--json]` — `{"schema_version":1,"command":"compare","now","batches":{"<a>":{...},"<b>":{...}},"shared":{"repos","items","base_conflicts"}}`. Each column carries kind/title/base pins, per-state counts, completed/failed totals, token rollups, elapsed time, decisions, evidence, and lanes; shared repos/items appear once under `shared`. Strictly read-only.
+- `board stats [--since V] [--until V] [--json]` — `{"schema_version":1,"command":"stats","now","since","until","since_arg","until_arg","window_ms","batch_filter","counts","states","elapsed_so_far","throughput","stuck","batches"}`. `states` summarizes closed non-terminal intervals per state; unfinished lanes are reported only under `elapsed_so_far`. Strictly read-only.
 
 Every mutation (`init`, `register`, `agent start|update|done|fail`, `retry`, `pulse`, `usage`, `use`, `index`, `gc`, and bare lane-token updates like `board A=r`) accepts `--dry-run`: all validation and ownership checks still run and fail closed, but `status.json`, `batches.json`, `sessions.json`, `current`, and `archive/` are never written (no `ROOT.mkdir`, no new `.lock`, no webhook alerts). Human mode prints the plan under `dry-run:`, and `--dry-run --json` prints one line:
 
@@ -109,6 +113,23 @@ board digest --json                            # one parseable line (schema_vers
 - `--since`/`--until` accept a duration (`90m`, `24h`, `7d`, `2w`, `30s`) or a local ISO timestamp (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]`) and form an inclusive window (default: last 24 hours); `--until` must be after `--since`.
 - Open/done filtering: batches marked done are skipped unless `--all`; an explicit `--batch` selects exactly that batch regardless of status. An empty window prints the header plus `_No activity in this window._` and exits `0`.
 - Retro groups the same data into `## Summary`, `## Shipped`, `## Failed`, `## Decisions`, `## Still open`, and `## Notes` (empty sections print `- none`); `--json` emits the same windowed records with counts, windowed token deltas, newest-first events, and collapsed pulse runs.
+
+### Cycle-Time Analytics
+
+`board stats` aggregates recorded lane history into cycle-time analytics. It is **strictly read-only**: no state writes, no `.lock`, and no mtime churn.
+
+```bash
+board stats                                    # all history in every batch
+board stats --since 7d                         # last week
+board stats --since 2026-12-01 --until "2026-12-08 18:00"
+board --batch <id> stats --since 24h           # one batch
+board stats --json                             # one parseable line (schema_version: 1)
+```
+
+- `--since` defaults to `all` (the earliest selected batch) and `--until` to now; both accept the digest duration/ISO vocabulary and `--until` must be after `--since`.
+- Per-state metrics (mean / median / p90, plus count and total) cover **closed** intervals only: pulses never count as transitions, and terminal states (`d`/`e`/`x`) are excluded so a retry does not distort cycle time.
+- Throughput counts lanes whose latest `d` (completed) or `x` (failed) transition falls inside the window, normalized per day. Unfinished lanes are listed separately under **Elapsed so far** and never mixed into the state metrics.
+- Stuck reporting uses the shared 15-minute threshold (`state.THRESHOLDS["stuck_ms"]`): open lanes past it and closed intervals at or above it. An empty window prints `_No completed state intervals in this window._` and exits `0`.
 
 ---
 

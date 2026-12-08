@@ -38,6 +38,8 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --done                                 # mark the batch/run complete
   board show [--md] [--json]                   # compact summary / markdown table / JSON
   board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]  # read-only standup/retro rollup
+  board compare <batchA> <batchB> [--md] [--json]  # read-only side-by-side diff of two runs
+  board stats [--since V] [--until V] [--json]  # read-only cycle-time analytics over lane history
   board <mutation> --dry-run                   # validate + preview writes (nothing written)
   board <mutation> --dry-run --json            # one-line machine-readable preview
 
@@ -50,7 +52,7 @@ import os
 import sys
 import time
 
-from . import check, commands, digest, doctor, events, health, lane_meta, modes, profile, retry, server, show, state, telemetry, verify
+from . import check, commands, compare, digest, doctor, events, health, lane_meta, modes, profile, retry, server, show, state, stats, telemetry, verify
 
 
 def main(argv=None):
@@ -105,6 +107,10 @@ def main(argv=None):
         state.die("nothing to do")
     if argv[0] == "digest":
         return digest.cmd_digest(argv[1:])
+    if argv[0] == "compare":
+        return compare.cmd_compare(argv[1:])
+    if argv[0] == "stats":
+        return stats.cmd_stats(argv[1:])
     if argv[0] == "show":
         return show.cmd_show(argv[1:], state.current_batch(for_write=False))
 

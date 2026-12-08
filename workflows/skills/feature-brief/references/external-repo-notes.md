@@ -6,7 +6,7 @@ Every bug (`kind: bug`), documentation/test drift (`kind: drift`), or feature id
 - `nested`: `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md`
 - `flat`: `<issues_root>/{bugs,ideas}/<ID> — <topic>.md`
 
-**Adapter:** for `issues.adapter: obsidian-frontmatter`, locate notes with `register_locate.py <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`; for any other `issues.adapter`, follow that adapter's documented lookup. The configured issue index updates live from YAML frontmatter — do not maintain manual master tables or move files into resolved folders; files stay at their permanent path so links never break.
+**Adapter:** for `issues.adapter: obsidian-frontmatter`, locate notes with `register-locate <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT"`; for any other `issues.adapter`, follow that adapter's documented lookup. The configured issue index updates live from YAML frontmatter — do not maintain manual master tables or move files into resolved folders; files stay at their permanent path so links never break.
 
 ## Policy Guards
 

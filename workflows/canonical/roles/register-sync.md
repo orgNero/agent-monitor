@@ -67,7 +67,7 @@ exception: the register file in the `in-repo` branch.
 ## Rules
 
 1. **Locate and update each item's Obsidian issue/idea note in place:**
-   - Run `python3 "$SKILL_DIR/scripts/register_locate.py" <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" --state-field "$STATE_FIELD" --open-states "$OPEN_STATES"`
+   - Run `register-locate <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" --state-field "$STATE_FIELD" --open-states "$OPEN_STATES"`
      to find `<ISSUES_ROOT>/<repo>/{bugs,ideas}/<ID> — <topic>.md` (nested) or
      `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md` (flat), including multi-repo slices.
    - Follow `<ISSUES_ROOT>/.agents/rules/issue-tracking.md` and

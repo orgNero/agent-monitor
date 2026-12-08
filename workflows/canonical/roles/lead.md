@@ -36,8 +36,10 @@ register) live under `repos` in that profile.
 Bind `$SKILL_DIR` to the `feature-brief` skill installed beside the `wf` CLI you
 invoke: `SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"`, where
 `$WF` is the `wf` script path the harness installed (`install.py` links both into
-the same target; never inline a skill script path). Every `feature-brief` script
-below runs as `python3 "$SKILL_DIR/scripts/<name>.py"`.
+the same target; never inline a skill script path). Both helper scripts below run
+as the PATH CLIs `register-locate` and `brief-check`, which `install.py` links into
+`~/.local/bin` (`--bin-dir DIR` to change it); the fallback form is
+`python3 "$SKILL_DIR/scripts/<name>.py"`.
 
 ## Conventions
 
@@ -206,7 +208,7 @@ status, target repo(s), one-line scope, target files, and its overlap topology:
   deterministic coverage check **before** prompting the operator:
 
 ```bash
-python3 "$SKILL_DIR/scripts/register_locate.py" --check-partition \
+register-locate --check-partition \
   --requested "<ids-or-ranges>" \
   --lanes "A=...; B=..." \
   --deferred "<deferred-ids-or-empty>"

@@ -14,8 +14,8 @@ Canonical instructions for closing issues (`Issue Note Update`) and auditing ret
 Always run the profile-resolved command:
 
 ```bash
-python3 scripts/register_locate.py <ID> --project-json <workspace>/.team-status/project.json
-python3 scripts/register_locate.py <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" [--state-field <field> --open-states <states>]
+register-locate <ID> --project-json <workspace>/.team-status/project.json
+register-locate <ID> --vault-root "$ISSUES_ROOT" --layout "$ISSUES_LAYOUT" [--state-field <field> --open-states <states>]
 ```
 
 This prints the exact note path(s) (including multi-repo slices), current frontmatter, and active/archived brief paths under `<briefs_dir>`. For an `issues.adapter` other than `obsidian-frontmatter`, use that adapter's documented lookup. Follow the project's issue rules (`<issues_root>/.agents/rules/` when present): dedup check, bump `updated: YYYY-MM-DD HH:mm`, and keep zero `[[...]]` only when project policy is export-ready.

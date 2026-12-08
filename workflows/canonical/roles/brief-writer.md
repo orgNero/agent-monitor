@@ -15,7 +15,7 @@ autonomous, so you cannot ask the operator questions directly.
 
 1. {{LOAD_FEATURE_BRIEF_SKILL}} and follow its Phase 1 → Phase 3 for the item
    named in your prompt (`BUG-XXX`, `EX-IDEA-XXX`, `MM-IDEA-XXX`, or legacy ID
-   resolved via `register_locate.py`). Always write the brief to
+   resolved via `register-locate`). Always write the brief to
    `<BRIEFS_DIR>/<ID>.md`, where `<BRIEFS_DIR>` is resolved from the active
    project profile (the same one the lead resolved from `.team-status/project.json`),
    unless the prompt explicitly selects `feature-brief-local`.
@@ -63,17 +63,17 @@ autonomous, so you cannot ask the operator questions directly.
      in `REPO:` as `<repo1> → <repo2>`.
    - **One-shot write & verify (never micro-trim):**
      1. Write the full brief in one write call.
-     2. Run the one-shot checker from the skill's own install directory
-        ({{SKILL_DIR_BINDING}}):
-        `python3 "$SKILL_DIR/scripts/brief_check.py" <brief-path>`
+     2. Run the one-shot checker `brief-check <brief-path>` (PATH CLI linked by
+        `workflows/install.py`); fallback from the skill's own install directory
+        ({{SKILL_DIR_BINDING}}): `python3 "$SKILL_DIR/scripts/brief_check.py"`
         Add `--wikilinks off` when the profile's `issues.adapter` is not
         `obsidian-frontmatter` (the default `error` assumes export-ready
         Obsidian notes).
      3. If it reports any `ERROR` (or a clear fixable defect), make **at most
         one** combined edit pass fixing everything reported and re-run
-        `brief_check.py` once.
+        `brief-check` once.
      4. Never re-read your own brief after writing it, and never loop on
-        `wc -c` / `grep` to shave bytes. If `brief_check.py` exits `0` with
+        `wc -c` / `grep` to shave bytes. If `brief-check` exits `0` with
         only `WARN`s (e.g., slightly over budget), keep the brief as-is, note
         the warning under `RISKS:`, and return `STATUS: READY`.
 2. Your only write is the brief file at the prescribed path. Do **not** edit

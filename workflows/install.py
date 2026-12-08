@@ -2,9 +2,13 @@
 """Render and install agent-board workflows for a target harness (stdlib only).
 
 Usage:
-    install.py [--harness opencode|antigravity] [--target DIR] [--tier-model TIER=MODEL ...] [--dry-run]
-    install.py [--harness opencode|antigravity] [--target DIR] [--tier-model TIER=MODEL ...] --check
-    install.py [--harness opencode|antigravity] [--target DIR] --uninstall
+    install.py [--harness opencode|antigravity] [--target DIR] [--bin-dir DIR|--no-bin] [--tier-model TIER=MODEL ...] [--dry-run]
+    install.py [--harness opencode|antigravity] [--target DIR] [--bin-dir DIR|--no-bin] [--tier-model TIER=MODEL ...] --check
+    install.py [--harness opencode|antigravity] [--target DIR] [--bin-dir DIR|--no-bin] --uninstall
+
+Besides the per-harness target it links the two harness-neutral helper CLIs
+(``register-locate`` and ``brief-check``) into ``~/.local/bin`` (``--bin-dir``)
+so prompts and skill docs can call them from any directory.
 """
 
 from __future__ import annotations
@@ -20,11 +24,25 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / "workflows"
 BACKUP_PREFIX = ".agent-board-backup-"
 VALID_TIERS = ("fast", "default")
+DEFAULT_BIN_DIR = Path("~/.local/bin")
+# Harness-neutral helper CLIs, linked by name into a PATH directory so prompts and
+# skill docs never have to resolve a per-harness skill path.
+PATH_CLIS = (
+    ("register-locate", Path("skills/feature-brief/scripts/register_locate.py")),
+    ("brief-check", Path("skills/feature-brief/scripts/brief_check.py")),
+)
 
 if str(WORKFLOWS) not in sys.path:
     sys.path.insert(0, str(WORKFLOWS))
 
-from adapters import GENERATED_MARKER, RenderedFile, SymlinkEntry, available_harnesses, get_adapter  # noqa: E402
+from adapters import (  # noqa: E402
+    GENERATED_MARKER,
+    RenderedFile,
+    SymlinkEntry,
+    available_harnesses,
+    display_target,
+    get_adapter,
+)
 from adapters.antigravity import PLUGIN_MANIFEST  # noqa: E402
 
 
@@ -122,12 +140,33 @@ def _plan(
     return adapter.render(WORKFLOWS, target, tier_models or {})
 
 
+def _cli_links(bin_dir: Path | None) -> list[SymlinkEntry]:
+    """Return the PATH links for the helper CLIs (``rel`` only labels/backups them)."""
+    if bin_dir is None:
+        return []
+    links: list[SymlinkEntry] = []
+    for name, rel in PATH_CLIS:
+        source = WORKFLOWS / rel
+        if source.is_file():
+            links.append(
+                SymlinkEntry(rel=Path("bin") / name, source=source, dest=bin_dir / name)
+            )
+    return links
+
+
+def _entry_dest(entry: SymlinkEntry, target: Path) -> Path:
+    """Resolve a link destination: an explicit ``dest`` wins over ``target / rel``."""
+    return entry.dest if entry.dest is not None else target / entry.rel
+
+
 def install(
     target: Path,
     dry_run: bool,
     harness: str = "opencode",
     tier_models: dict[str, str] | None = None,
+    bin_dir: Path | None = None,
 ) -> int:
+    """Install into ``target``; ``bin_dir=None`` skips the PATH-cli links."""
     rendered, symlinks = _plan(harness, target, tier_models)
     backup_dir: Path | None = None
 
@@ -178,19 +217,20 @@ def install(
             return 1
         print(f"WRITE {item.rel}")
 
-    for entry in symlinks:
-        dest = target / entry.rel
+    for entry in symlinks + _cli_links(bin_dir):
+        dest = _entry_dest(entry, target)
+        label = display_target(dest)
         src_resolved = _resolve(entry.source)
         if dest.is_symlink():
             resolved = _resolve(dest)
             if resolved is not None and resolved == src_resolved:
-                print(f"OK {entry.rel}")
+                print(f"OK {label}")
                 continue
         else:
             resolved = _resolve(dest)
             if resolved is not None and _inside_workflows(resolved):
                 print(
-                    f"FAIL {entry.rel}: target resolves inside workflows/ ({resolved})",
+                    f"FAIL {label}: target resolves inside workflows/ ({resolved})",
                     file=sys.stderr,
                 )
                 return 1
@@ -200,15 +240,15 @@ def install(
             if not ok:
                 return 1
         if dry_run:
-            print(f"LINK {entry.rel} -> {entry.source}")
+            print(f"LINK {label} -> {entry.source}")
             continue
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.symlink_to(entry.source)
         except OSError as exc:
-            print(f"FAIL {entry.rel}: {exc}", file=sys.stderr)
+            print(f"FAIL {label}: {exc}", file=sys.stderr)
             return 1
-        print(f"LINK {entry.rel} -> {entry.source}")
+        print(f"LINK {label} -> {entry.source}")
 
     return 0
 
@@ -217,6 +257,7 @@ def check(
     target: Path,
     harness: str = "opencode",
     tier_models: dict[str, str] | None = None,
+    bin_dir: Path | None = None,
 ) -> int:
     rendered, symlinks = _plan(harness, target, tier_models)
     ok = 0
@@ -251,26 +292,27 @@ def check(
             print(f"MISSING {item.rel}")
             issues += 1
 
-    for entry in symlinks:
-        dest = target / entry.rel
+    for entry in symlinks + _cli_links(bin_dir):
+        dest = _entry_dest(entry, target)
+        label = display_target(dest)
         src_resolved = _resolve(entry.source)
         if dest.is_symlink():
             resolved = _resolve(dest)
             if resolved is not None and resolved == src_resolved:
-                print(f"OK {entry.rel}")
+                print(f"OK {label}")
                 ok += 1
             else:
-                print(f"WRONG-TARGET {entry.rel} -> {resolved}")
+                print(f"WRONG-TARGET {label} -> {resolved}")
                 issues += 1
         elif dest.exists():
             resolved = _resolve(dest)
             if resolved is not None and _inside_workflows(resolved):
-                print(f"REPO-INTERNAL {entry.rel} -> {resolved}")
+                print(f"REPO-INTERNAL {label} -> {resolved}")
             else:
-                print(f"UNMANAGED {entry.rel}")
+                print(f"UNMANAGED {label}")
             issues += 1
         else:
-            print(f"MISSING {entry.rel}")
+            print(f"MISSING {label}")
             issues += 1
 
     if issues:
@@ -284,6 +326,7 @@ def uninstall(
     target: Path,
     harness: str = "opencode",
     tier_models: dict[str, str] | None = None,
+    bin_dir: Path | None = None,
 ) -> int:
     rendered, symlinks = _plan(harness, target, tier_models)
 
@@ -299,17 +342,18 @@ def uninstall(
             return 1
         print(f"REMOVE {item.rel}")
 
-    for entry in symlinks:
-        dest = target / entry.rel
+    for entry in symlinks + _cli_links(bin_dir):
+        dest = _entry_dest(entry, target)
+        label = display_target(dest)
         if not _is_managed_link(dest):
-            print(f"SKIP {entry.rel}")
+            print(f"SKIP {label}")
             continue
         try:
             dest.unlink()
         except OSError as exc:
-            print(f"FAIL {entry.rel}: {exc}", file=sys.stderr)
+            print(f"FAIL {label}: {exc}", file=sys.stderr)
             return 1
-        print(f"UNLINK {entry.rel}")
+        print(f"UNLINK {label}")
 
     return 0
 
@@ -360,6 +404,18 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--dry-run", action="store_true", help="Print planned install actions without writing."
     )
+    bins = ap.add_mutually_exclusive_group()
+    bins.add_argument(
+        "--bin-dir",
+        default=str(DEFAULT_BIN_DIR),
+        metavar="DIR",
+        help="PATH directory for the harness-neutral helper CLIs (default: ~/.local/bin).",
+    )
+    bins.add_argument(
+        "--no-bin",
+        action="store_true",
+        help="Do not link the helper CLIs into a PATH directory.",
+    )
     return ap
 
 
@@ -371,11 +427,18 @@ def main(argv: list[str] | None = None) -> int:
     tier_models = _parse_tier_models(args.tier_model, ap)
     adapter = get_adapter(args.harness)
     target = Path(args.target or adapter.DEFAULT_TARGET).expanduser()
+    bin_dir = None if args.no_bin else Path(args.bin_dir).expanduser()
     if args.check:
-        return check(target, harness=args.harness, tier_models=tier_models)
+        return check(target, harness=args.harness, tier_models=tier_models, bin_dir=bin_dir)
     if args.uninstall:
-        return uninstall(target, harness=args.harness, tier_models=tier_models)
-    return install(target, args.dry_run, harness=args.harness, tier_models=tier_models)
+        return uninstall(target, harness=args.harness, tier_models=tier_models, bin_dir=bin_dir)
+    return install(
+        target,
+        args.dry_run,
+        harness=args.harness,
+        tier_models=tier_models,
+        bin_dir=bin_dir,
+    )
 
 
 if __name__ == "__main__":

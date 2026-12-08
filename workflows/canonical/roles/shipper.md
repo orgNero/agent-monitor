@@ -68,13 +68,22 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
 
 ## Phase 2 — Implementation (delegated, autonomous)
 
-1. Record `<base-sha>` (`git -C <repo> rev-parse --short HEAD`), then launch the
-   `implementer` subagent with a complete, self-contained prompt:
+1. Record `<base-sha>` (`git -C <repo> rev-parse --short HEAD`), then create the
+   run's isolated worktree from that pinned base:
+   `{{WF_CMD}} worktree add <batch> <repo> <ID> <base-sha> --lane A`
+   and bind its `WORKTREE:`/`BRANCH:` lines. If preflight printed
+   `WORKTREES: (unset)`, stop and ask the operator to configure
+   `worktrees.root` — never fall back to the primary checkout. Record the branch
+   on the board with `$BOARD --batch <batch> --branch A <branch>`, then launch
+   the `implementer` subagent with a complete, self-contained prompt:
+   - `<worktree>` as the only checkout, `<branch>`, and
+     `{{WF_CMD}} gate <repo> --at <worktree>` as the gate invocation; it commits
+     inside `<worktree>`, never in the primary checkout;
    - absolute brief path (or `BRIEF: direct` with inline `SCOPE`,
      `TARGET-FILES`, `EVIDENCE`, and decisions) and the target repo path(s);
-   - the gate invocation from the **target repo's** profile/`AGENTS.md`:
-     `{{WF_CMD}} gate <repo>` (add `--targeted` when the
-     prompt says `TEST SCOPE: targeted`), plus `TEST SCOPE:` itself;
+   - the gate invocation from the **target repo's** profile/`AGENTS.md`, plus
+     `TEST SCOPE:` itself (add `--targeted` when the prompt says
+     `TEST SCOPE: targeted`);
    - instruction to run tests, commit locally only, and perform the brief's
      close-out per `$CLOSEOUT_ADAPTER`: `none` → skip issue-note close-out
      entirely; `in-repo` → update the target repo's local register per its
@@ -86,17 +95,18 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    - instruction to stop and report rather than widen scope.
 2. Do not duplicate or poll its work. End your turn while it runs.
 3. When the child reports back, verify before summarizing:
-   - `git -C <repo> log -1 --stat` shows the expected commit;
-   - `git -C <repo> status -s` is clean;
-   - launch `reviewer` on `<base-sha>..HEAD` in `<repo>` with the brief path
+   - `git -C <worktree> log -1 --stat` shows the expected commit;
+   - `git -C <worktree> status -s` is clean;
+   - `git -C <repo> status -s` is clean too — the primary checkout stays
+     untouched;
+   - launch `reviewer` on `<base-sha>..HEAD` in `<worktree>` with the brief path
      (or inline `BRIEF: direct` spec) and operator decisions. Keep the brief in
      `<BRIEFS_DIR>/` until review completes.
    - If `VERDICT: NEEDS-FIX`, surface the `BLOCKER` findings, leave the brief in
      `<BRIEFS_DIR>/`, and ask the operator before launching any fix pass (never
      silently amend or widen scope).
-   - If `VERDICT: PASS` and a brief file was written in `<BRIEFS_DIR>/`, move it
-     to `<BRIEFS_ARCHIVE>/` (`mkdir -p <BRIEFS_ARCHIVE> && mv <brief> <BRIEFS_ARCHIVE>/`).
-     Never delete completed briefs — always archive them.
+   - If `VERDICT: PASS`, keep the brief in `<BRIEFS_DIR>/` and continue to
+     Phase 3; it is archived only after the merge gate (never delete it).
 4. Finish with a short report: brief path (and archived path), issue note updated,
    files changed, lint/test results, local commit hash, review verdict (and any
    findings), deviations, and any follow-up needed.
@@ -105,9 +115,35 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    instead of retyping paths, SHAs, and gates; children still inspect primary
    files and the repo `AGENTS.md` — the block is coordinates, never the brief.
 
+## Phase 3 — Merge gate (operator approval)
+
+Ask once with {{ASK_SINGLE}}:
+- **`Merge into <base-branch>, archive brief & prune the worktree/branch`**
+  (recommended only on `VERDICT: PASS`)
+- **`Keep worktree, branch & brief for manual review`**
+
+On approval:
+1. Run
+   `{{WF_CMD}} worktree merge-base <batch> <repo> <base-branch> <base-sha> --source <branch>`.
+   Any refusal (dirty tree, moved `<base-branch>`, wrong branch) means stop and
+   report with its printed `BRANCH`/`DIRTY`/`HEAD`/`EXPECTED`/`SOURCE` lines —
+   never stash, force, or reset.
+2. Archive the brief when one was written: `mkdir -p <BRIEFS_ARCHIVE> && mv
+   <brief> <BRIEFS_ARCHIVE>/` — never delete it.
+3. Run `{{WF_CMD}} worktree prune <batch> --repo <repo> --into <base-branch>`.
+4. Mark the run done with `$BOARD --brief A <BRIEFS_ARCHIVE>/<ID>.md --done`,
+   recording the operator's choice with `$BOARD --decision`.
+
+On decline, `NEEDS-FIX`, or any refusal: leave the worktree, branch, and brief
+intact, keep the brief in `<BRIEFS_DIR>/`, and do not merge, prune, or run
+`--done` — stop and report.
+
 ## Hard rules
 
 - Never push, never open a PR, never rewrite or amend published history.
+- Never edit or commit in the primary checkout; implementation and review run
+  only inside `<worktree>`.
+- Never merge into base or prune without explicit operator approval.
 - Never delete completed briefs; move them to `<BRIEFS_ARCHIVE>/`
   only after `reviewer` returns `VERDICT: PASS`.
 - Never bypass a failing lint gate; surface the exact failure instead.

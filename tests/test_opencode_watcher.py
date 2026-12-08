@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
@@ -76,7 +77,7 @@ class OpenCodeWatcherTest(unittest.TestCase):
         conn.commit()
         conn.close()
 
-    def _run_board(self, *args, sid=None):
+    def _run_board(self, *args, sid=None, board=None):
         env = {
             k: v for k, v in os.environ.items()
             if k not in ("AGENT_MONITOR_SESSION_ID", "OPENCODE_SESSION_ID",
@@ -86,9 +87,16 @@ class OpenCodeWatcherTest(unittest.TestCase):
         }
         if sid:
             env["OPENCODE_SESSION_ID"] = sid
-        r = subprocess.run([sys.executable, str(self.board), *args],
+        r = subprocess.run([sys.executable, str(board or self.board), *args],
                            capture_output=True, text=True, env=env, check=True)
         return r
+
+    def _make_workspace(self, name):
+        state = self.ws / name / ".team-status"
+        state.mkdir(parents=True)
+        board = state / "board"
+        board.symlink_to(BOARD_BIN)
+        return state, board
 
     def _run_watcher_once(self):
         r = subprocess.run(
@@ -428,6 +436,146 @@ class OpenCodeWatcherTest(unittest.TestCase):
         self.assertEqual(lane_a["activity"], "editing parser.py")
         pulses = [ev["text"] for ev in lane_a["history"] if ev.get("kind") == "pulse"]
         self.assertEqual(pulses, ["running tests", "editing parser.py"])
+
+    def test_once_fans_out_over_two_boards_and_skips_broken_entry(self):
+        second_state, second_board = self._make_workspace("second")
+        self._run_board("init", "--batch", "20261203-1401", "--repo", "app",
+                        "--lanes", "A=BUG-011", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_first", sid="ses_lead")
+        self._run_board("init", "--batch", "20261203-1402", "--repo", "app",
+                        "--lanes", "A=BUG-012", sid="ses_lead2", board=second_board)
+        self._run_board("A=r", "--session", "A", "ses_second", sid="ses_lead2",
+                        board=second_board)
+        now = int(time.time() * 1000)
+        self._insert_session("ses_first", "ses_lead", time_busy=now - 5000,
+                             time_idle=now, time_updated=now, outcome="succeeded",
+                             tokens=(111, 11, 0, 0))
+        self._insert_session("ses_second", "ses_lead2", time_busy=now - 5000,
+                             time_idle=now, time_updated=now, outcome="succeeded",
+                             tokens=(222, 22, 0, 0))
+        missing = self.ws / "missing" / ".team-status" / "board"
+
+        r = subprocess.run(
+            [sys.executable, str(WATCHER_BIN), "run", "--once",
+             "--board", str(self.board), "--board", str(second_board),
+             "--board", str(missing), "--db", str(self.db_path)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("updated 4 item(s)", r.stdout)
+        self.assertIn("skipping board", r.stderr)
+        self.assertIn(str(missing), r.stderr)
+        first_doc = json.loads((self.state / "20261203-1401" / "status.json").read_text())
+        second_doc = json.loads((second_state / "20261203-1402" / "status.json").read_text())
+        self.assertEqual(first_doc["usage"]["ses_first"]["in"], 111)
+        self.assertEqual(second_doc["usage"]["ses_second"]["in"], 222)
+
+    def test_start_translates_until_empty_and_reports_bound_slugs(self):
+        watcher = _load_watcher_module()
+        second_state, second_board = self._make_workspace("second")
+        captured = []
+
+        def fake_start(*args, **kwargs):
+            captured.append((args, kwargs))
+
+        with mock.patch.object(watcher._common, "start_daemon", fake_start):
+            watcher.cmd_start([
+                "--board", str(self.board), "--board", str(second_board),
+                "--db", str(self.db_path), "--until-empty",
+            ])
+            watcher.cmd_start([
+                "--board", str(self.board), "--idle-exit-after", "45",
+            ])
+
+        args, kwargs = captured[0]
+        self.assertEqual(args[1], [self.state, second_state])
+        child_args = args[5]
+        self.assertEqual(child_args.count("--board"), 2)
+        self.assertIn("--idle-exit-after", child_args)
+        self.assertEqual(child_args[child_args.index("--idle-exit-after") + 1], "120")
+        slugs = [watcher._common.workspace_slug(self.state),
+                 watcher._common.workspace_slug(second_state)]
+        self.assertEqual(kwargs["detail"], "bound: " + ", ".join(slugs))
+
+        args2, _ = captured[1]
+        child_args2 = args2[5]
+        self.assertEqual(
+            child_args2[child_args2.index("--idle-exit-after") + 1], "45")
+
+    def test_schema_drift_is_loud_once_then_quiet_and_shows_in_status(self):
+        batch = "20261203-1600"
+        self._run_board("init", "--batch", batch, "--repo", "app",
+                        "--lanes", "A=BUG-047", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session("ses_impl", "ses_lead", time_busy=now,
+                             time_idle=now - 5000, time_updated=now,
+                             tokens=(10, 2, 0, 0))
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("ALTER TABLE session_v2 RENAME TO session_v2_old")
+        conn.commit()
+        conn.close()
+
+        first = self._run_watcher_once()
+        self.assertIn("drift: sqlite-schema:", first.stderr)
+        self.assertIn("missing table session_v2", first.stderr)
+        drift_file = self.state / ".opencode-watcher.drift.json"
+        doc = json.loads(drift_file.read_text())
+        self.assertEqual(doc["kind"], "sqlite-schema")
+        self.assertGreaterEqual(doc["count"], 1)
+
+        second = self._run_watcher_once()
+        self.assertEqual(second.stderr, "", "cooldown run must stay silent")
+        self.assertIn("updated 0 item(s)", second.stdout)
+
+        status = subprocess.run(
+            [sys.executable, str(WATCHER_BIN), "status", "--board", str(self.board)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn(
+            "drift: sqlite-schema: missing table session_v2", status.stdout)
+
+    def test_added_upstream_column_is_not_drift_and_pulses_continue(self):
+        batch = "20261203-1601"
+        self._run_board("init", "--batch", batch, "--repo", "app",
+                        "--lanes", "A=BUG-048", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        now = int(time.time() * 1000)
+        self._insert_session("ses_impl", "ses_lead", time_busy=now,
+                             time_idle=now - 5000, time_updated=now,
+                             tokens=(10, 2, 0, 0))
+        self._insert_part("ses_impl", "tool", {
+            "tool": "shell",
+            "state": {"status": "running", "input": {"command": "pytest -q"}},
+        }, now)
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("ALTER TABLE session_v2 ADD COLUMN upstream_new INTEGER")
+        conn.commit()
+        conn.close()
+
+        r = self._run_watcher_once()
+        self.assertNotIn("drift", r.stderr)
+        self.assertFalse((self.state / ".opencode-watcher.drift.json").exists())
+        self.assertEqual(self._lanes(batch)["A"]["activity"], "running tests")
+
+    def test_status_lists_live_targets_and_last_effective_poll(self):
+        self._run_board("init", "--batch", "20261203-1500", "--repo", "app",
+                        "--lanes", "A=BUG-013", sid="ses_lead")
+        self._run_board("A=r", "--session", "A", "ses_live", sid="ses_lead")
+        now_ms = int(time.time() * 1000)
+        (self.state / ".opencode-watcher.pid.lastpoll").write_text(str(now_ms))
+        (self.state / ".opencode-watcher.pid.lasteffective").write_text(str(now_ms))
+
+        r = subprocess.run(
+            [sys.executable, str(WATCHER_BIN), "status", "--board", str(self.board)],
+            capture_output=True, text=True, check=True,
+        )
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[0], "stopped")
+        self.assertIn(f"board: {self.state.parent.name}", lines)
+        self.assertIn("live: 1 batches · targets: 2 sessions", lines)
+        last = [line for line in lines if line.startswith("last poll: ")]
+        self.assertEqual(len(last), 1)
+        self.assertNotIn("never", last[0])
 
 
 if __name__ == "__main__":

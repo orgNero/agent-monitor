@@ -36,6 +36,7 @@ import {
   tokTitle,
   tokensCell,
 } from './board_logic.js';
+import { renderHelp } from './board_help.js';
 
 const params = new URLSearchParams(location.search);
 const batchParam = params.get('batch');
@@ -75,6 +76,7 @@ const openLanes = new Set();
 const openTeams = new Set();
 let completedOpen = true;
 let healthOpen = true;
+let helpOpen = false;
 let kindFilter = view.kind;
 let searchQuery = view.q;
 let sortKey = view.sort;
@@ -209,7 +211,10 @@ function initMonitor() {
 <div id="kpi" class="kpi"></div>
 <div id="alerts"></div>
 <div id="health"></div>
-<div id="sections"></div>`;
+<div id="sections"></div>
+<div id="help"></div>`;
+
+  paintHelp();
 
   const searchInput = document.getElementById('search-q');
   const sortSelect = document.getElementById('sort-key');
@@ -438,6 +443,11 @@ function initMonitor() {
   setInterval(tick, 1500);
 }
 
+function paintHelp() {
+  const el = document.getElementById('help');
+  if (el) el.innerHTML = renderHelp(helpOpen);
+}
+
 function toggleLane(key) {
   if (openLanes.has(key)) openLanes.delete(key);
   else openLanes.add(key);
@@ -495,6 +505,14 @@ document.addEventListener('click', e => {
     if (rerender) rerender();
     return;
   }
+  const help = e.target.closest('[data-toggle-help]');
+  if (help) {
+    helpOpen = !helpOpen;
+    paintHelp();
+    const btn = document.querySelector('[data-toggle-help]');
+    if (btn) btn.focus({ preventScroll: true });
+    return;
+  }
   if (e.target.closest('a,button')) return;
   if (window.getSelection && window.getSelection().toString()) return;
   const lrow = e.target.closest('tr.lane-row[data-lane-key]');
@@ -524,6 +542,14 @@ document.addEventListener('keydown', e => {
       searchBox.value = '';
       syncUrl();
       if (rerender) rerender();
+    }
+    if (helpOpen) {
+      helpOpen = false;
+      paintHelp();
+      if (e.target.closest && e.target.closest('#help')) {
+        const btn = document.querySelector('[data-toggle-help]');
+        if (btn) btn.focus({ preventScroll: true });
+      }
     }
     return;
   }

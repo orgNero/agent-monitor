@@ -1,0 +1,5 @@
+{"type":"session_meta","timestamp":"2026-12-08T11:00:00Z","payload":{"id":"fixture-session"}}
+{"type":"response_item","timestamp":"2026-12-08T11:00:01Z","payload":{"type":"function_call","call_id":"call_fixture_1","name":"exec_command","arguments":"{\"cmd\":\"pytest -q\"}"}}
+{"type":"response_item","timestamp":"2026-12-08T11:00:02Z","payload":{"type":"function_call_output","call_id":"call_fixture_1","output":"{\"output\":\"ok\",\"metadata\":{\"exit_code\":0}}"}}
+{"type":"event_msg","timestamp":"2026-12-08T11:00:03Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4000,"cached_input_tokens":1000,"output_tokens":250,"reasoning_output_tokens":40},"last_token_usage":{"input_tokens":4000,"cached_input_tokens":1000,"output_tokens":250,"reasoning_output_tokens":40}}}}
+{"type":"event_msg","timestamp":"2026-12-08T11:00:04Z","payload":{"type":"task_complete"}}

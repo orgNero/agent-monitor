@@ -1,0 +1,36 @@
+{
+  "harness": "opencode",
+  "harness_version": "opencode 2.4.6",
+  "captured": "2026-12-08",
+  "source": "read-only PRAGMA table_info on a live opencode.db; required read-subset only",
+  "upstream_columns_ignored": true,
+  "tables": {
+    "session_v2": [
+      "id",
+      "parent_id",
+      "agent",
+      "time_busy",
+      "time_idle",
+      "idle_outcome",
+      "time_updated",
+      "tokens_input",
+      "tokens_output",
+      "tokens_reasoning",
+      "tokens_cache_read",
+      "model"
+    ],
+    "session_part": [
+      "session_id",
+      "ordinal",
+      "type",
+      "time_updated",
+      "data"
+    ],
+    "session_message": [
+      "session_id",
+      "type",
+      "seq",
+      "data"
+    ]
+  }
+}

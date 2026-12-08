@@ -3,12 +3,12 @@
 Tracks multi-lane /team batches, single-item /ship runs, and loose standalone
 agents in one workspace monitor (http://127.0.0.1:<port>/).
 
-  board monitor                                # start/reuse server, print workspace monitor URL
-  board serve [--restart] [batch]              # start/reuse server, print batch URL
+  board monitor [--restart] [--port N] [--no-watcher]  # start/reuse server + watcher, print workspace monitor URL
+  board serve [--restart] [--port N] [--no-watcher] [batch]  # start/reuse server + watcher, print batch URL
   board stop                                   # stop the board server
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
-  board check [--items "..."] [--repo R]       # check active runs & overlaps
+  board check [--items "..."] [--repo R] [--json]  # check active runs & overlaps
   board index                                  # rebuild batches.json index
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
@@ -35,17 +35,26 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --note C "blocker text"                # note / gate fact on a lane
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
-  board show [--md]                            # compact summary / markdown table
+  board show [--md] [--json]                   # compact summary / markdown table / JSON
+  board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]  # read-only standup/retro rollup
+  board <mutation> --dry-run                   # validate + preview writes (nothing written)
+  board <mutation> --dry-run --json            # one-line machine-readable preview
+
+Environment:
+  AGENT_MONITOR_PORTS sets the localhost server port search set: a single port
+  (`9000`), comma list (`9000,9100`), or inclusive range (`9000-9010`); default
+  `8765-8775`. `serve`/`monitor --port N` must fall inside that set.
 """
 import os
 import sys
 import time
 
-from . import commands, doctor, health, profile, retry, server, state, telemetry, verify
+from . import check, commands, digest, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    argv = modes.extract(argv)
     if not argv:
         state.die(__doc__)
     if argv[0] == "_httpd":
@@ -75,7 +84,7 @@ def main(argv=None):
     if argv[0] == "use":
         return commands.cmd_use(argv[1:])
     if argv[0] == "check":
-        return commands.cmd_check(argv[1:])
+        return check.cmd_check(argv[1:])
     if argv[0] == "index":
         return commands.cmd_index(argv[1:])
     if argv[0] == "gc":
@@ -93,8 +102,10 @@ def main(argv=None):
 
     if not argv:
         state.die("nothing to do")
+    if argv[0] == "digest":
+        return digest.cmd_digest(argv[1:])
     if argv[0] == "show":
-        return commands.cmd_show(argv[1:], state.current_batch(for_write=False))
+        return show.cmd_show(argv[1:], state.current_batch(for_write=False))
 
     allow_overlap = False
     if "--allow-overlap" in argv:
@@ -270,4 +281,9 @@ def main(argv=None):
             "state": lane["state"], "text": text,
         })
     state.save(p, d)
-    print(" ".join(f"{l['id']}={l['state']}" for l in d["lanes"] if l["id"] in touched))
+    modes.finish(
+        "update",
+        " ".join(f"{l['id']}={l['state']}" for l in d["lanes"] if l["id"] in touched),
+        {"batch": batch, "lanes": [{"id": l["id"], "state": l["state"]} for l in d["lanes"]],
+         "done": bool(d.get("done")), "decisions": []},
+    )

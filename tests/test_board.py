@@ -1,5 +1,6 @@
 import ast
 import gzip
+import io
 import json
 import os
 import pathlib
@@ -49,9 +50,11 @@ class AgentMonitorTest(unittest.TestCase):
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
                          "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_MONITOR_ITEM_REGEX")
+                         "AGENT_MONITOR_ITEM_REGEX", "AGENT_MONITOR_WATCHER",
+                         "AGENT_MONITOR_NO_WATCHER")
         }
         env["AGENT_MONITOR_BRIEFS"] = str(self.briefs)
+        env["AGENT_MONITOR_NO_WATCHER"] = "1"
         if sid is not None:
             env["AGENT_MONITOR_SESSION_ID"] = sid
         if extra_env:
@@ -325,9 +328,10 @@ class AgentMonitorTest(unittest.TestCase):
             self.assertIn("/ui/brief.css", body)
             self.assertIn("/ui/brief_ui.js", body)
 
-        # All 5 /ui/* assets are served with explicit CSS/JS Content-Type
+        # All 6 /ui/* assets are served with explicit CSS/JS Content-Type
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
             "ui/brief.css": "text/css",
@@ -340,6 +344,7 @@ class AgentMonitorTest(unittest.TestCase):
                 content = resp.read().decode("utf-8")
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
+                    self.assertIn("./board_help.js", content)
 
         # Unlisted /ui/ paths and non-allowlisted repo files return 404 (never expose CODE_DIR)
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
@@ -387,6 +392,32 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertNotIn(str(self.briefs), r.stdout)
         r2 = self.run_board("health", "--bogus", expect=2)
         self.assertIn("unknown health flag", r2.stderr)
+
+    def test_serve_no_watcher_keeps_single_url_line(self):
+        self.run_board(
+            "agent", "start", "--repo", "demo-repo", "--task", "no watcher",
+            "--id", "agent-nowatcher", sid="ses_nowatcher",
+        )
+        for command in ("serve", "monitor"):
+            r = self.run_board(
+                command, "--no-watcher",
+                extra_env={"AGENT_MONITOR_NO_WATCHER": ""}, sid="ses_nowatcher",
+            )
+            lines = r.stdout.splitlines()
+            self.assertEqual(len(lines), 1, f"{command} stdout={r.stdout!r}")
+            self.assertTrue(lines[0].startswith("http://127.0.0.1:"))
+            self.assertFalse((self.state / ".opencode-watcher.pid").exists())
+
+    def test_init_links_board_for_later_watcher_start(self):
+        self.board.unlink()
+        r = self.run_board(
+            "init", "--batch", "20261208-1800", "--repo", "app",
+            "--lanes", "A=BUG-101", sid="ses_init_link", board_path=BOARD_BIN,
+            extra_env={"AGENT_MONITOR_DIR": str(self.state)},
+        )
+        self.assertIn("board 20261208-1800: 1 lanes (team)", r.stdout)
+        self.assertTrue(self.board.is_symlink())
+        self.assertEqual(self.board.resolve(), BOARD_BIN.resolve())
 
     def test_health_endpoint_served(self):
         self.run_board(
@@ -1576,9 +1607,11 @@ class AgentMonitorTest(unittest.TestCase):
                          "ANTIGRAVITY_CONVERSATION_ID", "BOARD_BATCH",
                          "AGENT_MONITOR_DIR", "BOARD_DIR", "AGENT_MONITOR_BRIEFS",
                          "BOARD_BRIEFS", "AGENT_MONITOR_WORKTREES", "BOARD_WORKTREES",
-                         "AGENT_MONITOR_ITEM_REGEX")
+                         "AGENT_MONITOR_ITEM_REGEX", "AGENT_MONITOR_WATCHER",
+                         "AGENT_MONITOR_NO_WATCHER")
         }
         env["PYTHONPATH"] = ""
+        env["AGENT_MONITOR_NO_WATCHER"] = "1"
 
         def run_link(*args, expect=0):
             r = subprocess.run(
@@ -1618,6 +1651,7 @@ class AgentMonitorTest(unittest.TestCase):
 
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
             "ui/brief.css": "text/css",
@@ -1630,6 +1664,7 @@ class AgentMonitorTest(unittest.TestCase):
                 content = resp.read().decode("utf-8")
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
+                    self.assertIn("./board_help.js", content)
 
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -1854,6 +1889,149 @@ class AgentMonitorTest(unittest.TestCase):
         alerts = idx.get("alerts") or []
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["reason"], "stuck")
+
+    # ---- EX-IDEA-019: --json read surface + --dry-run previews ----
+
+    def _init_json_batch(self, batch="20261208-1929", sid="ses_lead"):
+        self.run_board(
+            "init", "--batch", batch, "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=EX-IDEA-019; B=EX-IDEA-020", sid=sid,
+        )
+
+    def test_show_json_is_single_parseable_object(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "show")
+        self.assertEqual(data["batch"], "20261208-1929")
+        self.assertEqual(data["lanes"][0]["id"], "A")
+        self.assertEqual(data["stats"]["lanes"], 2)
+        self.assertEqual(data["stats"]["states"], {"q": 2})
+        self.assertEqual(data["stats"]["items"], ["EX-IDEA-019", "EX-IDEA-020"])
+        self.assertEqual(data["stats"]["repos"], 1)
+
+    def test_show_json_flag_conflicts(self):
+        self._init_json_batch()
+        r = self.run_board("show", "--md", "--json", expect=2)
+        self.assertIn("mutually exclusive", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("show", "--jsn", expect=2)
+        self.assertIn("unknown show flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+        # Default prose output stays unchanged
+        self.assertIn("20261208-1929", self.run_board("show", expect=0).stdout)
+        self.assertTrue(
+            self.run_board("show", "--md", expect=0).stdout.startswith("| # | Items | State |")
+        )
+
+    def test_check_json_conflict_exits_1(self):
+        self.run_board(
+            "init", "--batch", "b-live", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", sid="ses_one",
+        )
+        self.run_board(
+            "init", "--batch", "b-live-2", "--repo", "demo-repo",
+            "--lanes", "A=BUG-501", "--allow-overlap", sid="ses_two",
+        )
+        r = self.run_board("check", "--json", "--items", "BUG-501", expect=1)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], False)
+        self.assertEqual(
+            sorted(entry["batch"] for entry in data["conflicts"]["items"]),
+            ["b-live", "b-live-2"],
+        )
+        self.assertEqual(data["conflicts"]["items"][0]["hits"][0]["item"], "BUG-501")
+        self.assertEqual(len(data["active"]), 2)
+        self.assertIsInstance(data["alerts"], list)
+        # Non-overlapping request is clean and exits 0
+        r = self.run_board("check", "--json", "--items", "BUG-999", expect=0)
+        data = json.loads(r.stdout)
+        self.assertIs(data["ok"], True)
+        self.assertEqual(data["conflicts"]["items"], [])
+
+    def test_init_dry_run_writes_nothing(self):
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "dry-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-601", "--dry-run", sid="ses_dry", expect=0,
+        )
+        self.assertIn("dry-run:", r.stdout)
+        self.assertIn("would write:", r.stdout)
+        self.assertIn("dry-run: nothing written", r.stdout)
+        self.assertFalse((self.state / "dry-batch").exists())
+        self.assertFalse((self.state / ".lock").exists())
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_previews_without_writing(self):
+        self._init_json_batch()
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        before = self._gc_snapshot()
+        status_path = self.state / "20261208-1929" / "status.json"
+        status_before = status_path.read_bytes()
+        self.run_board("agent", "update", "--batch", "20261208-1929", "--note", "n",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("pulse", "--batch", "20261208-1929", "step", "--dry-run", sid="ses_impl")
+        self.run_board("usage", "--batch", "20261208-1929", "--in", "1", "--out", "1",
+                       "--dry-run", sid="ses_impl")
+        self.run_board("A=d", "--dry-run", sid="ses_lead")
+        self.assertEqual(self._gc_snapshot(), before)
+        self.assertEqual(status_path.read_bytes(), status_before)
+
+    def test_mutation_json_requires_dry_run(self):
+        r = self.run_board(
+            "init", "--batch", "json-batch", "--repo", "demo-repo",
+            "--lanes", "A=BUG-701", "--json", expect=2,
+        )
+        self.assertIn("requires --dry-run", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse((self.state / "json-batch").exists())
+
+    def test_json_dry_run_combination(self):
+        r = self.run_board(
+            "init", "--batch", "json-dry", "--repo", "demo-repo", "--base", "main@aaa111",
+            "--lanes", "A=BUG-801; B=BUG-802", "--dry-run", "--json", expect=0,
+        )
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertIs(data["dry_run"], True)
+        self.assertIs(data["applied"], False)
+        self.assertIn("status.json:json-dry", data["writes"])
+        self.assertEqual([lane["id"] for lane in data["plan"]["lanes"]], ["A", "B"])
+        self.assertEqual(data["plan"]["items"], ["BUG-801", "BUG-802"])
+        self.assertFalse((self.state / "json-dry").exists())
+
+    def test_gc_dry_run_json(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--older-than", "7", "--dry-run", "--json", expect=0)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["command"], "gc")
+        self.assertIs(data["dry_run"], True)
+        self.assertEqual(data["plan"]["count"], 1)
+        self.assertEqual(data["plan"]["candidates"][0]["batch"], "20261201-1200")
+        self.assertIn("archive/20261201-1200.json.gz", data["writes"])
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_dry_run_keeps_validation_errors(self):
+        self._init_json_batch()
+        self.run_board("agent", "update", "--state", "r", sid="ses_lead")
+        before = self._gc_snapshot()
+        r = self.run_board(
+            "init", "--batch", "overlap", "--repo", "demo-repo",
+            "--lanes", "A=EX-IDEA-019", "--dry-run", expect=2,
+        )
+        self.assertIn("item overlap", r.stderr)
+        self.assertFalse((self.state / "overlap").exists())
+        r = self.run_board("retry", "A", "--dry-run", sid="ses_lead", expect=2)
+        self.assertIn("only failed", r.stderr)
+        self.assertEqual(self._gc_snapshot(), before)
 
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_monitor"
@@ -2101,6 +2279,181 @@ class AgentMonitorTest(unittest.TestCase):
         with mock.patch.object(server.pathlib, "Path", return_value=fake_proc):
             self.assertFalse(server._is_board_pid(99999))
 
+    def test_ensure_server_configured_ports_and_port_arg(self):
+        if str(REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(REPO_DIR))
+        from agent_monitor import server, state
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            code_dir = root / "code"
+            code_dir.mkdir()
+            spawned = []
+            busy = set()
+
+            class _FakeSocket:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def settimeout(self, _t):
+                    pass
+
+                def connect_ex(self, addr):
+                    return 0 if addr[1] in busy else 1
+
+            def _fake_popen(cmd, **_kwargs):
+                spawned.append(cmd)
+                busy.add(int(cmd[-1]))
+                return mock.MagicMock()
+
+            def _env(env_ports):
+                env = {k: v for k, v in os.environ.items() if k != "AGENT_MONITOR_PORTS"}
+                if env_ports is not None:
+                    env["AGENT_MONITOR_PORTS"] = env_ports
+                return env
+
+            def _run(root_name, env_ports, port_file=None, busy_ports=(), request_port=None):
+                sroot = root / root_name
+                sroot.mkdir()
+                if port_file is not None:
+                    (sroot / "port").write_text(f"{port_file}\n")
+                busy.clear()
+                busy.update(busy_ports)
+                spawned.clear()
+                with mock.patch.dict(os.environ, _env(env_ports), clear=True), \
+                     mock.patch.object(state, "ROOT", sroot), \
+                     mock.patch.object(state, "CODE_DIR", code_dir), \
+                     mock.patch.object(server, "ensure_links"), \
+                     mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                     mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen):
+                    return server._ensure_server(request_port=request_port), sroot
+
+            def _run_die(root_name, env_ports, busy_ports=(), request_port=None):
+                sroot = root / root_name
+                sroot.mkdir()
+                busy.clear()
+                busy.update(busy_ports)
+                spawned.clear()
+                buf = io.StringIO()
+                with mock.patch.dict(os.environ, _env(env_ports), clear=True), \
+                     mock.patch.object(state, "ROOT", sroot), \
+                     mock.patch.object(state, "CODE_DIR", code_dir), \
+                     mock.patch.object(server, "ensure_links"), \
+                     mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                     mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen), \
+                     mock.patch.object(sys, "stderr", buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        server._ensure_server(request_port=request_port)
+                return cm.exception.code, buf.getvalue(), list(spawned)
+
+            # Parser accepts single ports, comma lists, and inclusive ranges.
+            with mock.patch.dict(os.environ, _env(None), clear=True):
+                self.assertEqual(server._configured_ports(), (list(range(8765, 8776)), "8765-8775"))
+            with mock.patch.dict(os.environ, _env("9000"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000], "9000"))
+            with mock.patch.dict(os.environ, _env("9000, 9100"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000, 9100], "9000, 9100"))
+            with mock.patch.dict(os.environ, _env("9000-9002"), clear=True):
+                self.assertEqual(server._configured_ports(), ([9000, 9001, 9002], "9000-9002"))
+
+            # Malformed/out-of-range/descending specs die with exit 2 before spawning.
+            for i, bad in enumerate(
+                ("", "abc", "0", "70000", "9000-", "-5", "9010-9000", "9000,,9100", "9000-abc", "9000-70000")
+            ):
+                code, err, procs = _run_die(f"bad{i}", bad)
+                self.assertEqual(code, 2, bad)
+                self.assertIn("invalid AGENT_MONITOR_PORTS", err, bad)
+                self.assertEqual(procs, [], bad)
+
+            # Fresh search uses the configured set and writes the port file.
+            port, sroot = _run("single", "9000")
+            self.assertEqual(port, 9000)
+            self.assertEqual(spawned[-1][-1], "9000")
+            self.assertEqual((sroot / "port").read_text().strip(), "9000")
+
+            port, _ = _run("list", "9000,9100", busy_ports=(9000,))
+            self.assertEqual(port, 9100)
+            self.assertEqual(spawned[-1][-1], "9100")
+
+            # port-file reuse only applies inside the configured set.
+            port, _ = _run("reuse", "9000,9100", port_file=9100, busy_ports=(9100,))
+            self.assertEqual(port, 9100)
+            self.assertEqual(spawned, [])
+
+            port, _ = _run("stale", "9000,9100", port_file=9999, busy_ports=(9999,))
+            self.assertEqual(port, 9000)
+            self.assertEqual(spawned[-1][-1], "9000")
+
+            # --port inside the configured set is honoured; outside it dies.
+            port, sroot = _run("req", "9000-9010", request_port=9005)
+            self.assertEqual(port, 9005)
+            self.assertEqual(spawned[-1][-1], "9005")
+            self.assertEqual((sroot / "port").read_text().strip(), "9005")
+
+            code, err, procs = _run_die("reqbad", "9000-9010", request_port=9200)
+            self.assertEqual(code, 2)
+            self.assertIn("--port 9200 not in configured ports 9000-9010", err)
+            self.assertEqual(procs, [])
+            code, err, procs = _run_die("reqint", "9000-9010", request_port="abc")
+            self.assertEqual(code, 2)
+            self.assertIn("--port needs an integer", err)
+            self.assertEqual(procs, [])
+
+            # Default range retains the historical failure message.
+            code, err, procs = _run_die("nofree", None, busy_ports=range(8765, 8776))
+            self.assertEqual(code, 2)
+            self.assertIn("no free port in 8765-8775", err)
+            self.assertEqual(procs, [])
+
+            # Argument extraction and serve/monitor wiring.
+            self.assertEqual(server._parse_port_arg(["--port", "9000", "b"]), ("9000", ["b"]))
+            self.assertEqual(server._parse_port_arg(["b", "--port=9000"]), ("9000", ["b"]))
+            self.assertEqual(server._parse_port_arg([]), (None, []))
+            with mock.patch.object(sys, "stderr", io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    server._parse_port_arg(["--port"])
+
+            def _serve_patches(sroot):
+                return (
+                    mock.patch.dict(os.environ, _env("9000-9010"), clear=True),
+                    mock.patch.object(state, "ROOT", sroot),
+                    mock.patch.object(state, "CODE_DIR", code_dir),
+                    mock.patch.object(server, "ensure_links"),
+                    mock.patch.object(server.socket, "socket", side_effect=_FakeSocket),
+                    mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen),
+                )
+
+            sroot = root / "serve"
+            sroot.mkdir()
+            busy.clear()
+            spawned.clear()
+            serve_patches = _serve_patches(sroot)
+            with serve_patches[0], serve_patches[1], serve_patches[2], \
+                 serve_patches[3], serve_patches[4], serve_patches[5], \
+                 mock.patch.object(state, "current_batch", return_value="b1"), \
+                 mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                server.cmd_serve(["--port", "9005"])
+            self.assertIn("http://127.0.0.1:9005/?batch=b1", out.getvalue())
+
+            sroot = root / "monitor"
+            sroot.mkdir()
+            busy.clear()
+            spawned.clear()
+            with mock.patch.dict(os.environ, _env("9000-9010"), clear=True), \
+                 mock.patch.object(state, "ROOT", sroot), \
+                 mock.patch.object(state, "CODE_DIR", code_dir), \
+                 mock.patch.object(server, "ensure_links"), \
+                 mock.patch.object(server.socket, "socket", side_effect=_FakeSocket), \
+                 mock.patch.object(server.subprocess, "Popen", side_effect=_fake_popen), \
+                 mock.patch.object(state, "lock"), \
+                 mock.patch.object(state, "rebuild_index"), \
+                 mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                server.cmd_monitor(["--port", "9005"])
+            self.assertIn("http://127.0.0.1:9005/", out.getvalue())
+
     def _make_git_repo(self):
         repo = self.ws / "repo"
         repo.mkdir()
@@ -2285,6 +2638,176 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(payload["counts"], {"error": 1, "warning": 1})
         by_sev = {f["severity"]: f["check"] for f in payload["findings"]}
         self.assertEqual(by_sev, {"error": "malformed-status", "warning": "orphan-batch"})
+
+
+    # ---- EX-IDEA-016: board digest ----
+
+    def _digest_fixture(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019; B=EX-IDEA-020",
+            sid="ses_lead",
+        )
+        self.run_board("A=r", "--session", "A", "ses_impl", sid="ses_lead")
+        self.run_board("--decision", "use modes.extract", "--lane", "A", sid="ses_lead")
+        self.run_board("pulse", "--batch", "20261208-1929", "--lane", "A", "step one",
+                       sid="ses_impl")
+
+    def test_digest_standup_shape(self):
+        self._digest_fixture()
+        out = self.run_board("digest", "--since", "1h", sid="ses_lead").stdout
+        self.assertTrue(out.startswith("# Standup "), out)
+        self.assertIn("## 20261208-1929 | team |", out)
+        self.assertIn("- **A** EX-IDEA-019 | implementing ", out)
+        self.assertIn("- **B** EX-IDEA-020 | queued ", out)
+        self.assertIn("q -> r", out)
+        self.assertIn("decision: use modes.extract", out)
+        self.assertIn("pulse x1 (", out)
+        self.assertIn("- decision [", out)
+
+    def test_digest_json_contract(self):
+        self._digest_fixture()
+        r = self.run_board("digest", "--json", "--since", "1h", sid="ses_lead")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "digest")
+        self.assertEqual(data["format"], "standup")
+        self.assertIsInstance(data["now"], int)
+        self.assertIsInstance(data["since"], int)
+        self.assertIsInstance(data["until"], int)
+        self.assertEqual(data["since_arg"], "1h")
+        self.assertEqual(data["batch_filter"], "")
+        for key in ("batches", "lanes", "events", "decisions", "notes", "tokens"):
+            self.assertIn(key, data["counts"])
+        batch = data["batches"][0]
+        self.assertEqual(batch["batch"], "20261208-1929")
+        self.assertEqual([lane["id"] for lane in batch["lanes"]], ["A", "B"])
+        events = batch["lanes"][0]["events"]
+        ats = [event["at"] for event in events]
+        self.assertEqual(ats, sorted(ats, reverse=True))
+        pulse = [event for event in events if event["kind"] == "pulse"][0]
+        self.assertEqual(pulse["count"], 1)
+        self.assertIn("first_at", pulse)
+        self.assertIsNone(pulse["duration_ms"])
+        self.assertIsInstance(batch["decisions"][0]["at"], int)
+        self.assertEqual(batch["decisions"][0]["text"], "use modes.extract")
+
+    def test_digest_retro_shape(self):
+        empty = self.run_board("digest", "--since", "1h").stdout
+        self.assertIn("_No activity in this window._", empty)
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        out = self.run_board("digest", "--format", "retro", "--since", "7d").stdout
+        self.assertTrue(out.startswith("# Retro "), out)
+        for section in ("## Summary", "## Shipped", "## Failed", "## Decisions",
+                        "## Still open", "## Notes"):
+            self.assertIn(section, out)
+        self.assertIn("## Shipped\n- none", out)
+        self.assertIn("## Failed\n- none", out)
+        self.assertIn("## Decisions\n- none", out)
+        self.assertIn("## Notes\n- none", out)
+        self.assertIn("20261208-1929", out)
+
+    def test_digest_is_read_only(self):
+        self._digest_fixture()
+        lock = self.state / ".lock"
+        if lock.exists():
+            lock.unlink()
+        before = self._gc_snapshot()
+        tracked = ["batches.json", "20261208-1929/status.json", "sessions.json", "current"]
+        mtimes = {rel: (self.state / rel).stat().st_mtime_ns
+                  for rel in tracked if (self.state / rel).exists()}
+        self.run_board("digest", "--since", "1h")
+        self.run_board("digest", "--json", "--since", "1h")
+        self.run_board("digest", "--format", "retro", "--since", "7d")
+        self.assertEqual(self._gc_snapshot(), before)
+        for rel, stamp in mtimes.items():
+            self.assertEqual((self.state / rel).stat().st_mtime_ns, stamp, rel)
+        self.assertFalse(lock.exists())
+
+    def test_digest_window_filter(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        sp = self.state / "20261208-1929" / "status.json"
+        doc = json.loads(sp.read_text())
+        now = int(time.time() * 1000)
+
+        def iso(ms):
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ms / 1000))
+
+        lane = doc["lanes"][0]
+        lane["state"] = "r"
+        lane["history"] = [
+            {"at": now - 7200000, "t": iso(now - 7200000)[11:], "kind": "init", "state": "q"},
+            {"at": now - 3600000, "t": iso(now - 3600000)[11:], "from": "q", "state": "b"},
+            {"at": now - 1000, "t": iso(now - 1000)[11:], "from": "b", "state": "r"},
+        ]
+        sp.write_text(json.dumps(doc))
+
+        def event_ats(*args):
+            data = json.loads(self.run_board("digest", "--json", *args).stdout)
+            return [event["at"] for event in data["batches"][0]["lanes"][0]["events"]]
+
+        ats = event_ats("--since", iso(now - 3600000), "--until", iso(now + 60))
+        self.assertEqual(ats, [now - 1000, now - 3600000])
+        ats = event_ats("--since", "7d", "--until", iso(now - 500000))
+        self.assertEqual(ats, [now - 3600000, now - 7200000])
+        self.assertNotIn(now - 1000, ats)
+
+    def test_digest_flag_errors(self):
+        r = self.run_board("digest", "--since", "24x", expect=2)
+        self.assertIn("needs a duration", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--since", "1h", "--until", "2020-01-01", expect=2)
+        self.assertIn("--until must be after --since", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--format", "tldr", expect=2)
+        self.assertIn("unknown --format", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("digest", "--nope", expect=2)
+        self.assertIn("unknown digest flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_digest_all_includes_done_batches(self):
+        self.run_board(
+            "init", "--batch", "20261208-1929", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_lead",
+        )
+        self.run_board("--done", sid="ses_lead")
+        data = json.loads(self.run_board("digest", "--json", "--since", "1h").stdout)
+        self.assertEqual(data["batches"], [])
+        data = json.loads(self.run_board("digest", "--json", "--since", "1h", "--all").stdout)
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["20261208-1929"])
+        self.assertIs(data["batches"][0]["done"], True)
+        self.assertIs(data["all"], True)
+
+    def test_digest_batch_filter(self):
+        self.run_board(
+            "init", "--batch", "b-one", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-019", sid="ses_one",
+        )
+        self.run_board(
+            "init", "--batch", "b-two", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-020", sid="ses_two",
+        )
+        data = json.loads(
+            self.run_board("--batch", "b-one", "digest", "--json", "--since", "1h").stdout
+        )
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["b-one"])
+        self.assertEqual(data["batch_filter"], "b-one")
+        data = json.loads(
+            self.run_board("digest", "--json", "--since", "1h", "--batch", "b-two").stdout
+        )
+        self.assertEqual([batch["batch"] for batch in data["batches"]], ["b-two"])
+        r = self.run_board("--batch", "nope", "digest", expect=2)
+        self.assertIn("unknown batch", r.stderr)
+        self.assertEqual(r.stdout, "")
 
 
 if __name__ == "__main__":

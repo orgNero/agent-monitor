@@ -19,7 +19,9 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 - **Cross-Agent Isolation Guardrails:** prevents concurrent leads, `/ship` runs, loose agents, and subagents from hijacking each other's boards, items, or base checkouts.
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
+- **Machine-Readable Reads & Dry-Run Previews:** `board show --json` and `board check --json` print one parseable JSON line (`schema_version: 1`); every mutating command accepts `--dry-run` to run all validation and print the writes it *would* perform without touching `.team-status/` (`--dry-run --json` gives the same preview as one JSON line).
 - **Health (`board health [--json]`):** read-only snapshot of board server (pid/port), watcher liveness & last-poll, lock contention, state size, and `briefs`/`worktrees` symlink health; the workspace monitor shows a collapsible Health section refreshed on the same tick as `batches.json` (no extra polling).
+- **Read-Only Digest (`board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]`):** renders a time window of history as a standup (per-batch lanes, events, decisions, notes) or a retro (Summary / Shipped / Failed / Decisions / Still open / Notes), or one JSON line; strictly read-only, so it never writes or touches `status.json`, `batches.json`, `sessions.json`, `current`, or `.lock`.
 - **Merge-Readiness (`board verify-base <batch> [--lane L]`):** advisory base-SHA check — read-only `git rev-parse` compares each done lane's pinned `<branch>@<sha>` base against the repo tip, records `lane.verify` evidence plus a `verify` history entry, and prints `WARN:` when the base moved after registration; never blocks `--done`/`A=e` and never mutates git. Done lanes with evidence appear in the batch view's **Ready to merge** queue.
 
 ---
@@ -66,11 +68,46 @@ Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically f
 | Variable | Purpose | Default |
 |---|---|---|
 | `AGENT_MONITOR_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
+| `AGENT_MONITOR_PORTS` | Board server port search set: a single port (`9000`), comma-separated list (`9000,9100`), or inclusive range (`9000-9010`); also bounds `serve`/`monitor` `--port N` | `8765-8775` |
 | `AGENT_MONITOR_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
 | `AGENT_MONITOR_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
 | `AGENT_MONITOR_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
+| `AGENT_MONITOR_WATCHER` | Harness watcher auto-started by `serve`/`monitor` (`opencode`, `claude-code`, `codex`, `antigravity`, `none`) | Serving session env, then first existing default store |
+| `AGENT_MONITOR_NO_WATCHER` | Disable watcher auto-start (`1`/`true`/`yes`/`on`; same as `--no-watcher`) | *(unset)* |
 | `AGENT_MONITOR_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
 | `BOARD_BATCH` | Explicit batch override (same as `--batch`) | *(unset)* |
+
+### Machine-Readable Output & Dry-Run
+
+Read commands accept `--json` and print exactly one JSON line on stdout (nothing else), so hooks and orchestrators can `json.loads(stdout)` safely:
+
+- `board show [--md] [--json]` — `{"schema_version":1,"command":"show","batch",...,"lanes",...,"stats":{"lanes","states","items","repos"}}`. Lane objects, `decisions`, and `notes` are the verbatim `status.json` values; `budget`/`budget_cost`/`budget_state`/`usage` appear only when the batch has them. `--md` and `--json` are mutually exclusive.
+- `board check [--items "..."] [--json]` — `{"schema_version":1,"command":"check","ok","active","stale","requested","conflicts","alerts"}`. The exit code is preserved (`1` on a live item conflict), and `ok` mirrors `not conflicts.items`.
+- `board digest [--since V] [--until V] [--format standup|retro] [--all] [--json]` — `{"schema_version":1,"command":"digest","format","now","since","until","since_arg","until_arg","all","batch_filter","counts","batches"}`: the window-filtered batches with lanes (sorted by id), newest-first events (adjacent pulses collapsed to one row with `count`/`first_at`/`last_at`), lane/batch token deltas, and decisions/notes anchored to real timestamps. Strictly read-only.
+
+Every mutation (`init`, `register`, `agent start|update|done|fail`, `retry`, `pulse`, `usage`, `use`, `index`, `gc`, and bare lane-token updates like `board A=r`) accepts `--dry-run`: all validation and ownership checks still run and fail closed, but `status.json`, `batches.json`, `sessions.json`, `current`, and `archive/` are never written (no `ROOT.mkdir`, no new `.lock`, no webhook alerts). Human mode prints the plan under `dry-run:`, and `--dry-run --json` prints one line:
+
+```json
+{"schema_version":1,"command":"init","dry_run":true,"applied":false,"writes":["batches.json","status.json:<batch>"],"plan":{...}}
+```
+
+`--json` on a mutating command is valid **only** with `--dry-run` (otherwise exit `2`). Errors stay prose on stderr (`board: <msg>`, exit `2`) with **empty stdout**, so a hook's `json.loads` fails loudly instead of silently succeeding. `project --json`, `health --json`, and `doctor --json` are unchanged.
+
+### Standup & Retro Digest
+
+`board digest` renders the recorded history of a time window as a standup or a retro. It is **strictly read-only**: no `status.json`/`batches.json`/`sessions.json`/`current` writes, no `.lock` creation, and no mtime churn, so it is safe next to live writers.
+
+```bash
+board digest                                   # standup, last 24h, live/open batches
+board digest --since 7d --format retro         # weekly retro
+board digest --since 2026-12-07 --until "2026-12-08 19:30"
+board --batch <id> digest --since 2h           # one batch (ignores the done filter)
+board digest --json                            # one parseable line (schema_version: 1)
+```
+
+- `--since`/`--until` accept a duration (`90m`, `24h`, `7d`, `2w`, `30s`) or a local ISO timestamp (`YYYY-MM-DD`, `YYYY-MM-DD HH:MM[:SS]`) and form an inclusive window (default: last 24 hours); `--until` must be after `--since`.
+- Open/done filtering: batches marked done are skipped unless `--all`; an explicit `--batch` selects exactly that batch regardless of status. An empty window prints the header plus `_No activity in this window._` and exits `0`.
+- Retro groups the same data into `## Summary`, `## Shipped`, `## Failed`, `## Decisions`, `## Still open`, and `## Notes` (empty sections print `- none`); `--json` emits the same windowed records with counts, windowed token deltas, newest-first events, and collapsed pulse runs.
 
 ---
 
@@ -94,7 +131,10 @@ agent-monitor monitor
 
 ```bash
 mkdir -p <workspace>/.team-status
-ln -sfn /path/to/agent-monitor/board      <workspace>/.team-status/board
+# Required for direct invocation; `board init` / `board serve` also auto-link it
+ln -sfn /path/to/agent-monitor/board <workspace>/.team-status/board
+
+# Optional: static assets are served from the package, so these links are not required
 ln -sfn /path/to/agent-monitor/index.html <workspace>/.team-status/index.html
 ln -sfn /path/to/agent-monitor/brief.html <workspace>/.team-status/brief.html
 
@@ -104,6 +144,8 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 # Start (or reuse) the server and print the Workspace Monitor URL
 <workspace>/.team-status/board monitor
 ```
+
+The server searches `8765-8775` by default; set `AGENT_MONITOR_PORTS` (single port, comma list, or inclusive range) to change the search set, and optionally select one port within it with `board monitor --port 9005` / `board serve --port 9005`.
 
 ### Project profile (`project.json`)
 
@@ -246,6 +288,29 @@ Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagent
 
 All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt changes, open source logs/DBs strictly read-only, never emit file contents or credentials, and delegate session-lock and lane-ownership enforcement to `board pulse` / `board usage` (sharing `adapters/_common.py`):
 
+`board serve` / `board monitor` auto-start one poll watcher for the served workspace (harness selected by `AGENT_MONITOR_WATCHER`, then the serving process's session env, then the first existing default store). Opt out with `--no-watcher` or `AGENT_MONITOR_NO_WATCHER=1`. Auto-started watchers exit after 900 s with no live batch, `--until-empty` uses 120 s, a standalone `run` never idles out, and an explicit `--idle-exit-after SEC` wins. Every `start`/`run` accepts repeated `--board PATH` flags to poll several workspaces from one process; a missing entry is skipped with a warning. `status` names each workspace and its live batches, targets, and last effective poll:
+
+```text
+$ adapters/opencode_watcher.py status --board <workspace>/.team-status/board
+running (pid 4242)
+board: <workspace>
+live: 2 batches · targets: 5 sessions
+last poll: 4s ago · last effective: 4s ago
+drift: none
+```
+
+**Support tiers.** Drift is loud, not silent: a harness format change makes the watcher print one `drift:` line on stderr (10 min cooldown per distinct problem) and persist `<state>/.<adapter>.drift.json`, which `status` prints in place of `drift: none`. Treat a drift warning as "refresh the fixture snapshot and bump `captured` / `harness_version` in `tests/fixtures/adapters/manifest.json`". Hooks are preferred wherever a harness ships stable lifecycle hooks (the payload contract is ours); on-disk watchers are the zero-config, zero-token fallback. Tier is the maintenance contract, and this table mirrors `manifest.json`:
+
+<!-- adapter-tier-matrix:start -->
+| Adapter | Tier | Tested upstream format |
+| --- | --- | --- |
+| `adapters/hook_adapter.py` | **Preferred** (contract is ours: board pulse/usage JSON) | harness-neutral; payload schema is ours |
+| `adapters/opencode_watcher.py` | Dogfooded daily | `opencode 2.4.6` · schema captured 2026-12-08 |
+| `adapters/antigravity_watcher.py` | Dogfooded daily | transcript format captured 2026-12-08 |
+| `adapters/claude_code_watcher.py` | Best-effort (unverified) | format captured 2026-12-08 from fixtures; store absent on maintainer machine |
+| `adapters/codex_watcher.py` | Best-effort (unverified) | format captured 2026-12-08 from fixtures; store absent on maintainer machine |
+<!-- adapter-tier-matrix:end -->
+
 - **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
   ```bash
   /path/to/agent-monitor/adapters/opencode_watcher.py start  --board <workspace>/.team-status/board
@@ -379,7 +444,7 @@ python3 ~/.config/opencode/wf preflight --items "<ids>" --repo "<repo>"
 python3 ~/.config/opencode/wf gate <repo> --targeted [--tail 0]
 python3 ~/.config/opencode/wf worktree add <batch> <repo> <item> <pinned-sha> [--lane A]
 python3 ~/.config/opencode/wf worktree merge <batch> <repo> <target> team/<batch>/<source> [...]
-python3 ~/.config/opencode/wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
+python3 ~/.config/opencode/wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha> [--source <branch>]
 python3 ~/.config/opencode/wf worktree prune <batch> [--repo <repo>] [--into <branch>] [--include-review]
 python3 ~/.config/opencode/wf closeout --batch <batch> [--dry-run]
 python3 ~/.config/opencode/wf audit-diff --at <worktree> [--range <base>..HEAD] [--brief <path>] [--json]
@@ -388,7 +453,7 @@ python3 ~/.config/opencode/wf handoff --batch <batch> --lane <lane> [--json]
 
 - `preflight` prints stable `KEY: value` facts plus appended `CLAIMS:` (`board check`) and `OPEN-ITEMS:` (`register_locate.py`) blocks. It never prints an all-clear line; a claim conflict is data (`CLAIMS-EXIT: 1`), not a preflight failure.
 - `gate` always prints the exact command, exit code, and raw stdout/stderr tails, then `COUNT: <n|unknown> MIN: <n>` and `RESULT: PASS|FAIL`. `0` tests always fail; an unparsed count fails unless `--allow-unknown-count` (or `allow_unknown_count: true`) downgrades it to `COUNT-WARN`. Set `count_regex` per repo when the test runner's summary does not match the built-ins.
-- `worktree add` derives its path only from `worktrees.root`, pins the resolved full SHA, links `link_env` files, and (with `--lane`) records the worktree on the board. `merge` aborts and lists conflicting paths on the first conflict; `merge-base` refuses a moved base or dirty tree and never stashes or forces; `prune` only removes merged, clean worktrees with `git worktree remove` + lowercase `git branch -d`, and keeps `team/<batch>/review` unless `--include-review`.
+- `worktree add` derives its path only from `worktrees.root`, pins the resolved full SHA, links `link_env` files, and (with `--lane`) records the worktree on the board. `merge` aborts and lists conflicting paths on the first conflict; `merge-base` refuses a moved base or dirty tree and never stashes or forces, merging `team/<batch>/review` by default or the branch named by `--source` (a single-item `/ship` run) with the same pinned-SHA and clean-tree checks; `prune` only removes merged, clean worktrees with `git worktree remove` + lowercase `git branch -d`, keeps `team/<batch>/review` unless `--include-review`, and is batch-scoped, so a ship batch needs no review branch.
 - `closeout` applies one deterministic Phase 4 pass for a `team` batch: it patches `state`/`branch`/`fix_commit`/`updated` in each resolved item's note, enforces zero wikilinks when `issues.forbid_wikilinks` is set, archives merged lane briefs under `briefs.archive_dir`, and refreshes the board `--brief` pointer. It dispatches on `closeout.adapter` (`obsidian-frontmatter`/`register-sync` patch notes; `in-repo`/`none` archive and refresh pointers only, leaving the issue record manual, reported as `skipped`). Items are resolved only when every owning lane is `e`, every `AUD` lane is `d`, and each owning lane has a non-empty `closeout/<lane>.md`; otherwise a `HOLD:` line leaves the note untouched. `--dry-run` prints the same classification plus one `PLAN:` line per mutation and writes nothing. Exit codes: `0` clean (HOLDs are data), `1` hard error (missing/ambiguous note, wikilinks, archive collision, board failure), `2` usage/profile/status, non-team batch, or unsupported adapter.
 - `audit-diff` is a fail-only pre-review tripwire run before a diff reviewer: it reports a dirty working tree, added lines carrying a machine-local personal path or a secret, changed paths outside the brief's `Target Files`/`Test Files`/`Files` lists (only with `--brief` and `--range`), and in-repo issue/brief records unless `issues.adapter` starts with `in-repo`. A clean run prints nothing (no `PASS` line); `--json` is for machine use only and must never be pasted into the reviewer prompt. A line carrying `audit-diff: allow` is exempt from the personal-path and secret checks only. Exit codes: `0` clean, `1` violations (all printed), `2` usage/profile/`--at`/`--range`/brief problem.
 - `handoff` prints a lane's mechanical coordinates from `project.json` + `<batch>/status.json` as stable `KEY: value` lines (`BATCH`/`LANE`/`ITEMS`/`REPO`/`WORKTREE`/`BRANCH`/`BASE-SHA`/`BRIEF`/`CLOSEOUT-FILE`/gates/`TEST-SCOPE`/`BASELINE`/`UPSTREAM`/`SLICE`): it derives defaults (`team/<batch>/<item>`, the pinned base) instead of retyping them, falls back to `.github/workflows` `run:` commands when a repo has no gate keys, and never emits design context or brief prose — the only brief read is a literal `TEST SCOPE:` line. `--json` is machine-only. Exit codes: `0` success, `2` usage/profile/status/unknown lane.

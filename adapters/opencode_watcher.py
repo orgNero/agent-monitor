@@ -8,10 +8,12 @@ inspects matching child sessions in ~/.local/share/opencode/opencode.db
 the session-locked `board pulse` CLI.
 
 Usage:
-  opencode_watcher.py start  [--board PATH] [--db PATH] [--interval SEC]
-  opencode_watcher.py stop   [--board PATH]
-  opencode_watcher.py status [--board PATH]
-  opencode_watcher.py run    [--once] [--board PATH] [--db PATH] [--interval SEC]
+  opencode_watcher.py start  [--board PATH]... [--db PATH] [--interval SEC]
+                             [--idle-exit-after SEC] [--until-empty]
+  opencode_watcher.py stop   [--board PATH]...
+  opencode_watcher.py status [--board PATH]...
+  opencode_watcher.py run    [--once] [--board PATH]... [--db PATH] [--interval SEC]
+                             [--idle-exit-after SEC] [--until-empty]
 """
 import json
 import pathlib
@@ -24,6 +26,7 @@ if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 
 import _common  # noqa: E402
+import drift  # noqa: E402
 from _common import (  # noqa: E402
     BLOCKED_DIRS,
     CACHE_DROP_RATIO,
@@ -50,6 +53,15 @@ PID_NAME = ".opencode-watcher.pid"
 SCRIPT_MARKER = "opencode_watcher"
 DEFAULT_DB = pathlib.Path.home() / ".local/share/opencode/opencode.db"
 RELAUNCH_GRACE_MS = 60_000
+REQUIRED_TABLES = {
+    "session_v2": (
+        "id", "parent_id", "agent", "time_busy", "time_idle", "idle_outcome",
+        "time_updated", "tokens_input", "tokens_output", "tokens_reasoning",
+        "tokens_cache_read", "model",
+    ),
+    "session_part": ("session_id", "ordinal", "type", "time_updated", "data"),
+    "session_message": ("session_id", "type", "seq", "data"),
+}
 
 
 def die(msg):
@@ -142,6 +154,11 @@ def session_model(row):
                 return str(mid)
         return None
     return raw
+
+
+def check_schema(db_path):
+    """Return a drift detail when the documented read-subset is missing, else None."""
+    return drift.schema_drift_detail(db_path, REQUIRED_TABLES)
 
 
 def query_sessions(db_path, session_ids, part_sids=None):
@@ -286,9 +303,22 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
 
     pulse_sids = {sid for _, _, sid, _ in pulse_targets}
     all_sids = sorted(pulse_sids | {sid for _, _, sid in usage_targets})
+    reporter = drift.for_state(state_dir, PID_NAME, PROG)
+    reported = False
+    if not db_path.is_file():
+        reporter.report("source-missing", f"database not found: {db_path}")
+        reported = True
+    else:
+        problem = check_schema(db_path)
+        if problem:
+            reporter.report("sqlite-schema", problem)
+            reported = True
     try:
         snap = query_sessions(db_path, all_sids, part_sids=pulse_sids)
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if drift.is_transient_sqlite_error(exc) or reported:
+            return 0
+        reporter.report("sqlite-schema", f"query failed: {exc}")
         return 0
 
     now_mono = time.monotonic()
@@ -379,6 +409,8 @@ def poll_once(board_bin, state_dir, db_path, cache, usage_cache=None):
     for stale_ukey in list(usage_cache.keys()):
         if stale_ukey not in active_usage_keys:
             del usage_cache[stale_ukey]
+    if not reported:
+        reporter.ok()
     return sent
 
 
@@ -390,43 +422,71 @@ def parse_common(args):
     return opts
 
 
+def _resolve_pairs(opts):
+    pairs, warnings = _common.resolve_boards_and_state(opts["boards"], prog=PROG)
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    return pairs
+
+
+def _idle_window(opts):
+    return opts["idle_exit_after"] or (120.0 if opts["until_empty"] else 0.0)
+
+
 def cmd_run(args):
     opts = parse_common(args)
-    board_bin, state_dir = resolve_board_and_state(opts["board"])
+    pairs = _resolve_pairs(opts)
     db_path = pathlib.Path(opts["db"]).expanduser()
-    cache = {}
-    usage_cache = {}
+    window = _idle_window(opts)
+    caches = {str(state_dir): ({}, {}) for _, state_dir in pairs}
+
+    def step_fn():
+        counts = {}
+        for board_bin, state_dir in pairs:
+            cache, usage_cache = caches[str(state_dir)]
+            counts[str(state_dir)] = poll_once(
+                board_bin, state_dir, db_path, cache, usage_cache)
+        return counts
+
     if opts["once"]:
-        n = poll_once(board_bin, state_dir, db_path, cache, usage_cache)
-        print(f"updated {n} item(s)")
+        print(f"updated {sum(step_fn().values())} item(s)")
         return
     _common.run_daemon_loop(
-        state_dir, PID_NAME,
-        lambda: poll_once(board_bin, state_dir, db_path, cache, usage_cache),
-        opts["interval"],
+        [state_dir for _, state_dir in pairs], PID_NAME, step_fn, opts["interval"],
+        idle_exit_after=window,
+        live_fn=lambda: sum(_common.count_live_batches(d) for _, d in pairs),
     )
 
 
 def cmd_start(args):
     opts = parse_common(args)
-    board_bin, state_dir = resolve_board_and_state(opts["board"])
+    pairs = _resolve_pairs(opts)
+    window = _idle_window(opts)
+    child_args = []
+    for board_bin, _ in pairs:
+        child_args.extend(["--board", str(board_bin)])
+    child_args.extend(["--db", opts["db"], "--interval", str(opts["interval"])])
+    if window > 0:
+        child_args.extend(["--idle-exit-after", f"{window:g}"])
+    detail = "bound: " + ", ".join(_common.workspace_slug(d) for _, d in pairs)
     _common.start_daemon(
-        __file__, state_dir, PID_NAME, SCRIPT_MARKER, PROG,
-        ["--board", str(board_bin), "--db", opts["db"], "--interval", str(opts["interval"])],
-        subcommand="run",
+        __file__, [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, PROG,
+        child_args, subcommand="run", detail=detail,
     )
 
 
 def cmd_stop(args):
     opts = parse_common(args)
-    _, state_dir = resolve_board_and_state(opts["board"])
-    _common.stop_daemon(state_dir, PID_NAME, SCRIPT_MARKER, PROG, subcommand="run")
+    pairs = _resolve_pairs(opts)
+    _common.stop_daemon(
+        [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, PROG, subcommand="run")
 
 
 def cmd_status(args):
     opts = parse_common(args)
-    _, state_dir = resolve_board_and_state(opts["board"])
-    _common.status_daemon(state_dir, PID_NAME, SCRIPT_MARKER, subcommand="run")
+    pairs = _resolve_pairs(opts)
+    _common.status_daemon(
+        [d for _, d in pairs], PID_NAME, SCRIPT_MARKER, subcommand="run")
 
 
 def main(argv):

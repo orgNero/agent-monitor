@@ -65,6 +65,7 @@ import {
 } from '../ui/board_logic.js';
 
 import { readyToMergeLanes, mergeQueueRows } from '../ui/board_logic.js';
+import { HELP_LINKS, HELP_SECTIONS, renderHelp } from '../ui/board_help.js';
 
 describe('constants alignment', () => {
   it('matches Python state thresholds and terminal states', () => {
@@ -1127,5 +1128,74 @@ describe('merge-readiness queue', () => {
     assert.ok(html.includes('>verify</span>'));
     assert.ok(html.includes('base ok'));
     assert.ok(html.includes('base moved'));
+  });
+});
+
+describe('help section (EX-IDEA-025)', () => {
+  it('renders a collapsed toggle by default and expands with aria state', () => {
+    const closed = renderHelp(false);
+    assert.ok(closed.includes('data-toggle-help="1"'));
+    assert.ok(closed.includes('aria-expanded="false"'));
+    assert.ok(closed.includes('aria-controls="help-body"'));
+    assert.ok(closed.includes('<div id="help-body" class="help-grid" hidden>'));
+    const open = renderHelp(true);
+    assert.ok(open.includes('aria-expanded="true"'));
+    assert.ok(open.includes('<div id="help-body" class="help-grid">'));
+    assert.ok(!open.includes('help-grid" hidden'));
+  });
+
+  it('documents every canonical run-state code exactly once', () => {
+    const section = HELP_SECTIONS.find(s => s.title === 'Run states');
+    assert.ok(section, 'Run states section exists');
+    assert.equal(section.items.length, 8);
+    const html = renderHelp(true);
+    for (const [code, label] of Object.entries(LBL)) {
+      assert.ok(html.includes(`${code} ${label}`), `missing ${code} ${label}`);
+    }
+    const codes = section.items.map(([term]) => term.split(' ')[0]).sort();
+    assert.deepEqual(codes, Object.keys(LBL).sort());
+  });
+
+  it('keeps sections and links well formed', () => {
+    for (const section of HELP_SECTIONS) {
+      assert.equal(typeof section.title, 'string');
+      assert.ok(section.title.length > 0);
+      for (const item of section.items) {
+        assert.ok(Array.isArray(item));
+        assert.equal(item.length, 2);
+        assert.ok(typeof item[0] === 'string' && item[0].length > 0);
+        assert.ok(typeof item[1] === 'string' && item[1].length > 0);
+      }
+    }
+    for (const [label, href] of HELP_LINKS) {
+      assert.ok(label.length > 0);
+      assert.match(href, /^https:\/\//);
+    }
+    const html = renderHelp(true);
+    for (const [label] of HELP_LINKS) {
+      assert.ok(html.includes(`>${label}</a>`));
+    }
+    assert.ok(html.includes('target="_blank" rel="noopener"'));
+  });
+
+  it('is pure: identical input yields byte-identical output', () => {
+    assert.equal(renderHelp(true), renderHelp(true));
+    assert.equal(renderHelp(false), renderHelp(false));
+  });
+
+  it('escapes injected help content (XSS negative control)', () => {
+    HELP_SECTIONS.push({
+      title: '<script>x</script>',
+      items: [['<b>t</b>', '<i>d</i>']],
+    });
+    try {
+      const html = renderHelp(true);
+      assert.ok(html.includes('&lt;script&gt;'));
+      assert.ok(!html.includes('<script>'));
+      assert.ok(!html.includes('<b>'));
+      assert.ok(!html.includes('<i>'));
+    } finally {
+      HELP_SECTIONS.pop();
+    }
   });
 });

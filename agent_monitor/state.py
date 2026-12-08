@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from . import pricing
+from . import modes, pricing
 
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -95,6 +95,7 @@ def die(msg):
 def lock():
     """Serialise writers; load->mutate->rename is otherwise last-writer-wins."""
     global _LOCK_FH
+    if modes.dry() and not LOCK.exists(): return None
     ROOT.mkdir(parents=True, exist_ok=True)
     _LOCK_FH = open(LOCK, "a+")
     fcntl.flock(_LOCK_FH, fcntl.LOCK_EX)
@@ -249,6 +250,8 @@ def rebuild_index():
         "batches": rows,
         "thresholds": dict(THRESHOLDS),
     }
+    if modes.suppress(INDEX_FILE):
+        return payload
     from . import alerts  # lazy: alerts imports state (health.py lazy-import precedent)
     payload["alerts"] = alerts.evaluate_and_notify(now_ms)
     tmp = INDEX_FILE.with_suffix(f".tmp.{os.getpid()}")
@@ -289,6 +292,10 @@ def check_overlaps(item_ids, repo_names=None, exclude=None):
 def bind(batch, update_current=True):
     """Bind the calling agent session to a batch, so concurrent leads never share one."""
     sid = session_id()
+    if modes.dry():
+        if update_current: modes.suppress(CUR)
+        if sid: modes.suppress(SESS)
+        return
     if update_current:
         tmp_cur = CUR.with_suffix(f".tmp.{os.getpid()}")
         tmp_cur.write_text(batch + "\n")
@@ -360,9 +367,12 @@ def load(batch):
     return p, json.loads(p.read_text())
 
 
-def save(p, d):
-    d["ts"] = int(time.time() * 1000)
-    d["updated"] = time.strftime("%H:%M")
+def save(p, d, keep_ts=False):
+    if modes.suppress(p):
+        return
+    if not keep_ts:
+        d["ts"] = int(time.time() * 1000)
+        d["updated"] = time.strftime("%H:%M")
     tmp = p.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False) + "\n")
     tmp.replace(p)

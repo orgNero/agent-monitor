@@ -660,6 +660,87 @@ class WfTestCase(WfFixture):
         )
         self.assertIn("REVIEW: missing", proc.stdout)
 
+    def test_worktree_merge_base_source_merges_single_item_branch(self):
+        self.add_worktree("EX-IDEA-042")
+        commit_file(
+            self.wt / "b" / "repo" / "EX-IDEA-042", "item.txt", "item\n", "item"
+        )
+        proc = self.run_wf(
+            "worktree", "merge-base", "b", "repo", "main", self.base_sha,
+            "--source", "team/b/EX-IDEA-042", expect=0,
+        )
+        self.assertIn("BASE: main", proc.stdout)
+        self.assertIn("MERGED: team/b/EX-IDEA-042", proc.stdout)
+        self.assertTrue((self.repo / "item.txt").is_file())
+
+    def test_worktree_merge_base_source_rejects_moved_head(self):
+        self.add_worktree("EX-IDEA-042")
+        commit_file(
+            self.wt / "b" / "repo" / "EX-IDEA-042", "item.txt", "item\n", "item"
+        )
+        commit_file(self.repo, "file.txt", "moved\n", "moved")
+        proc = self.run_wf(
+            "worktree", "merge-base", "b", "repo", "main", self.base_sha,
+            "--source", "team/b/EX-IDEA-042", expect=1,
+        )
+        self.assertIn("EXPECTED:", proc.stdout)
+
+    def test_worktree_merge_base_source_rejects_dirty_tree(self):
+        self.add_worktree("EX-IDEA-042")
+        commit_file(
+            self.wt / "b" / "repo" / "EX-IDEA-042", "item.txt", "item\n", "item"
+        )
+        (self.repo / "dirty.txt").write_text("x", encoding="utf-8")
+        proc = self.run_wf(
+            "worktree", "merge-base", "b", "repo", "main", self.base_sha,
+            "--source", "team/b/EX-IDEA-042", expect=1,
+        )
+        self.assertIn("DIRTY: 1", proc.stdout)
+
+    def test_worktree_merge_base_source_missing_ref_and_base_guard(self):
+        proc = self.run_wf(
+            "worktree", "merge-base", "b", "repo", "main", self.base_sha,
+            "--source", "team/b/nope", expect=1,
+        )
+        self.assertIn("SOURCE: missing refs/heads/team/b/nope", proc.stdout)
+        self.assertNotIn("REVIEW:", proc.stdout)
+        guard = self.run_wf(
+            "worktree", "merge-base", "b", "repo", "main", self.base_sha,
+            "--source", "main", expect=1,
+        )
+        self.assertIn("--source must name a branch other than the base", guard.stderr)
+        self.assertNotIn("BASE:", guard.stdout)
+
+    def test_ship_lifecycle_without_review_branch(self):
+        batch = "ship-20261208-1929"
+        item = "EX-IDEA-042"
+        self.run_board(
+            "register", "--kind", "ship", "--id", batch, "--repo", "repo",
+            "--base", f"main@{self.base_sha}", "--items", item, expect=0,
+        )
+        self.add_worktree(item, batch=batch, lane="A")
+        worktree = self.wt / batch / "repo" / item
+        status = json.loads((self.state / batch / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["lanes"][0]["worktree"], str(worktree))
+        commit_file(worktree, "item.txt", "item\n", "item")
+        branch = f"team/{batch}/{item}"
+
+        merged = self.run_wf(
+            "worktree", "merge-base", batch, "repo", "main", self.base_sha,
+            "--source", branch, expect=0,
+        )
+        self.assertIn(f"MERGED: {branch}", merged.stdout)
+        self.assertTrue((self.repo / "item.txt").is_file())
+
+        pruned = self.run_wf(
+            "worktree", "prune", batch, "--repo", "repo", "--into", "main", expect=0
+        )
+        self.assertIn("PRUNED: 1 worktrees, 1 branches", pruned.stdout)
+        self.assertFalse(worktree.exists())
+        self.assertNotEqual(
+            git(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}").returncode, 0
+        )
+
     # ------------------------------------------------------------------
     # worktree prune
     # ------------------------------------------------------------------

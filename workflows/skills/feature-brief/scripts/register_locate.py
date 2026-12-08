@@ -6,8 +6,12 @@ Scans one-note-per-issue YAML frontmatter under either:
   <vault_root>/{bugs,ideas}/*.md          (layout: flat)
 
 Discovery, ID minting, brief/archive lookup, and legacy-archive provenance are all
-driven by an explicit profile (``--project-json`` or ``--vault-root``); there is no
-built-in vault default. Pure Python 3 stdlib; works on both WSL and native Windows.
+driven by a profile. An explicit ``--project-json``/``--vault-root`` always wins;
+only when neither is passed does the script look for a workspace profile via
+``AGENT_BOARD_DIR``/``BOARD_DIR`` or by walking ``.team-status/project.json`` upward
+from the current directory. There is no built-in vault default: outside any
+workspace the script still exits ``2``. Pure Python 3 stdlib; works on both WSL and
+native Windows.
 """
 
 from __future__ import annotations
@@ -84,6 +88,38 @@ def load_project_json(path: str) -> tuple[dict, Path]:
         raise SystemExit(f"Invalid project profile at {p}: issues.root must be a non-empty string")
     # Workspace = profile parent's parent (mirrors wf.load_profile).
     return raw, p.resolve().parent.parent
+
+
+def _discover_project_json() -> Path | None:
+    """Find a workspace profile when no explicit source was given (never raises).
+
+    ``AGENT_BOARD_DIR``/``BOARD_DIR`` point either straight at ``.team-status`` or
+    at the workspace that contains it and win over the upward walk, which starts at
+    the current directory and visits every parent.
+    """
+    for env_name in ("AGENT_BOARD_DIR", "BOARD_DIR"):
+        raw = os.environ.get(env_name)
+        if not raw or not raw.strip():
+            continue
+        base = Path(os.path.expandvars(raw)).expanduser()
+        for candidate in (base / "project.json", base / ".team-status" / "project.json"):
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+    try:
+        cwd = Path.cwd()
+    except OSError:
+        return None
+    for base in (cwd, *cwd.parents):
+        candidate = base / ".team-status" / "project.json"
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def resolve_vault_root(
@@ -646,8 +682,15 @@ def main(argv: list[str] | None = None) -> int:
     workspace: Path | None = None
     if args.project_json:
         project, workspace = load_project_json(args.project_json)
+    elif not args.vault_root:
+        discovered = _discover_project_json()
+        if discovered is not None:
+            project, workspace = load_project_json(str(discovered))
     if not args.vault_root and project is None:
-        parser.error("pass --project-json or --vault-root (no built-in vault default)")
+        parser.error(
+            "pass --project-json or --vault-root (no built-in vault default), or run inside a "
+            f"workspace with .team-status/project.json (searched {Path.cwd()} and its parents)"
+        )
 
     profile = build_profile(args, project, workspace)
 

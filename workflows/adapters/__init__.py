@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,10 +112,16 @@ class RenderedFile:
 
 @dataclass(frozen=True)
 class SymlinkEntry:
-    """A directory or file symlink managed alongside rendered files."""
+    """A directory or file symlink managed alongside rendered files.
+
+    ``dest`` overrides the default ``target / rel`` destination for links that
+    live outside the harness target directory (e.g. PATH-installed CLIs). It is
+    always absolute; ``rel`` is then used only for backup layout and log labels.
+    """
 
     rel: Path
     source: Path
+    dest: Path | None = None
 
 
 class HarnessAdapter(Protocol):
@@ -132,10 +139,10 @@ class HarnessAdapter(Protocol):
 
 
 def display_target(target: Path) -> str:
-    """Normalize paths under ``Path.home()`` to ``~/<rel>``."""
+    """Normalize paths under ``Path.home()`` to ``~/<rel>`` (lexical, never resolves links)."""
     expanded = target.expanduser()
     home = Path.home()
-    for candidate, base in ((expanded, home), (expanded.resolve(), home.resolve())):
+    for candidate, base in ((expanded, home), (Path(os.path.abspath(expanded)), home.resolve())):
         try:
             rel = candidate.relative_to(base)
             return "~" if str(rel) == "." else f"~/{rel.as_posix()}"

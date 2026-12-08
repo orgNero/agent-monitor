@@ -180,19 +180,49 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
                     f"{rel} inlines a feature-brief script path",
                 )
 
-    def test_skill_scripts_use_resolved_skill_dir(self):
+    def test_helper_clis_are_named_and_skill_dir_fallback_is_scoped(self):
         for rel in (
             "workflows/canonical/roles/lead.md",
-            "workflows/canonical/roles/brief-writer.md",
             "workflows/canonical/roles/register-sync.md",
+            "workflows/canonical/roles/shipper.md",
+            "workflows/canonical/commands/team.md",
         ):
             text = (REPO_DIR / rel).read_text(encoding="utf-8")
             with self.subTest(rel=rel):
                 self.assertIn(
-                    "$SKILL_DIR/scripts/",
+                    "register-locate",
                     text,
-                    f"{rel} does not resolve feature-brief scripts via $SKILL_DIR",
+                    f"{rel} does not name the register-locate PATH CLI",
                 )
+        brief_writer = (
+            REPO_DIR / "workflows" / "canonical" / "roles" / "brief-writer.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "brief-check",
+            brief_writer,
+            "brief-writer.md does not name the brief-check PATH CLI",
+        )
+
+        # `$SKILL_DIR` survives only as the documented fallback in these two.
+        fallback_owners = {
+            "workflows/canonical/roles/lead.md",
+            "workflows/canonical/roles/brief-writer.md",
+        }
+        for rel in ALL_PROMPTS:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                if rel in fallback_owners:
+                    self.assertIn(
+                        "$SKILL_DIR/scripts/",
+                        text,
+                        f"{rel} lost the documented $SKILL_DIR fallback",
+                    )
+                else:
+                    self.assertNotIn(
+                        "$SKILL_DIR/scripts/",
+                        text,
+                        f"{rel} still reaches helper scripts via $SKILL_DIR",
+                    )
 
     def test_gate_commands_are_profile_or_repo_declared(self):
         for rel in (

@@ -45,7 +45,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    `<ISSUES_LAYOUT>: nested`, or `<ISSUES_ROOT>/{bugs,ideas}/<ID> — <topic>.md`
    for `flat`, and the pre-handoff
    checklist. Write the brief to `<BRIEFS_DIR>/<ID>.md` unless the operator
-   explicitly asks for `feature-brief-local`. Run `register_locate.py` with
+   explicitly asks for `feature-brief-local`. Run `register-locate` with
    `--vault-root`/`--layout` from the resolved profile: its built-in defaults
    point at a different project's vault, so never run it without those flags.
    Delegate broad multi-file discovery to `explorer` per global

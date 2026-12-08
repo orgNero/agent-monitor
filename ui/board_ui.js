@@ -86,6 +86,49 @@ let viewMode = view.view;
 let rerender = null;
 let ensureDetail = null;
 
+const SSE_MAX_ERRORS = 3;
+const SSE_BACKSTOP_TICKS = 7;
+
+function connectEvents({ onIndex, onBatch }) {
+  if (typeof EventSource === 'undefined') {
+    return { active: () => false, close: () => {} };
+  }
+  let open = false;
+  let errors = 0;
+  let es;
+  try {
+    es = new EventSource('/events');
+  } catch (_) {
+    return { active: () => false, close: () => {} };
+  }
+  es.onopen = () => {
+    open = true;
+    errors = 0;
+  };
+  es.onerror = () => {
+    open = false;
+    errors += 1;
+    if (errors >= SSE_MAX_ERRORS) {
+      try { es.close(); } catch (_) {}
+    }
+  };
+  const parse = ev => {
+    try { return JSON.parse(ev.data); } catch (_) { return null; }
+  };
+  es.addEventListener('index', ev => {
+    const d = parse(ev);
+    if (d && onIndex) onIndex(d);
+  });
+  es.addEventListener('batch', ev => {
+    const d = parse(ev);
+    if (d && onBatch) onBatch(d);
+  });
+  return {
+    active: () => open,
+    close: () => { try { es.close(); } catch (_) {} },
+  };
+}
+
 function paintViewButtons() {
   document.querySelectorAll('[data-view-filter]').forEach(btn => {
     btn.classList.toggle('on', btn.dataset.viewFilter === viewMode);
@@ -212,8 +255,16 @@ function initSingleBatch(batch) {
     document.getElementById('decisions').innerHTML = renderDecisions(s.decisions);
     document.getElementById('notes').innerHTML = renderNotes(s.notes);
   }
+  const events = connectEvents({
+    onIndex: () => {},
+    onBatch: d => { if (d.batch === batch) tick(); },
+  });
+  let beats = 0;
   tick();
-  setInterval(tick, 1000);
+  setInterval(() => {
+    beats += 1;
+    if (!events.active() || beats % SSE_BACKSTOP_TICKS === 0) tick();
+  }, 1000);
 }
 
 function initMonitor() {
@@ -483,8 +534,16 @@ function initMonitor() {
     }));
     renderMonitor(false);
   }
+  const events = connectEvents({
+    onIndex: () => tick(),
+    onBatch: d => { if (ensureDetail) ensureDetail(d.batch); },
+  });
+  let beats = 0;
   tick();
-  setInterval(tick, 1500);
+  setInterval(() => {
+    beats += 1;
+    if (!events.active() || beats % SSE_BACKSTOP_TICKS === 0) tick();
+  }, 1500);
 }
 
 function paintHelp() {

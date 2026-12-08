@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.parse
 
-from . import health, profile, state, watcher_ctl
+from . import health, live, profile, state, watcher_ctl
 from .ports import _configured_ports, _parse_port_arg
 
 STATIC_ASSETS = frozenset({
@@ -204,6 +204,12 @@ class SafeBoardHandler(http.server.SimpleHTTPRequestHandler):
             return False
         fs_path = pathlib.Path(self.translate_path(self.path))
         return _is_path_allowed(parts, fs_path)
+
+    def do_GET(self):
+        if self._url_parts() == [live.EVENTS_PATH]:
+            live.serve(self, state.ROOT, _is_path_allowed)
+            return
+        super().do_GET()
 
     def send_head(self):
         if self._url_parts() == ["health.json"]:

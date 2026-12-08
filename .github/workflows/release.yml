@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to validate (dry run)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verify tag matches pyproject version
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          tag = os.environ.get("TAG_INPUT", "").strip() or (
+              os.environ["GITHUB_REF_NAME"] if os.environ.get("GITHUB_REF_TYPE") == "tag" else "v" + version
+          )
+          if tag != "v" + version:
+              raise SystemExit(f"release tag {tag!r} does not match pyproject version (expected {'v' + version!r})")
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                  fh.write(f"Release tag: `{tag}` (pyproject `{version}`)\n")
+          print(f"OK: tag {tag} matches pyproject version {version}")
+          PY
+
+      - name: Build the sdist and a wheel from the sdist
+        run: |
+          python3 -m pip install --disable-pip-version-check build twine
+          rm -rf dist
+          python3 -m build --outdir dist --sdist
+          python3 -m build --outdir dist --wheel dist/*.tar.gz
+
+      - name: Check distributions
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, tomllib
+          dist = pathlib.Path("dist")
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          wheels, sdists = sorted(dist.glob("*.whl")), sorted(dist.glob("*.tar.gz"))
+          if len(wheels) != 1 or len(sdists) != 1:
+              sys.exit(f"expected 1 wheel + 1 sdist, got {wheels} / {sdists}")
+          if any(version not in p.name for p in wheels + sdists):
+              sys.exit(f"artifact name missing version {version}: {wheels + sdists}")
+          print("OK:", *(p.name for p in wheels + sdists))
+          PY
+          python3 -m twine check dist/*.whl dist/*.tar.gz
+
+      - name: Smoke-test the built distributions
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess, tempfile, urllib.request
+
+          MIME = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
+          artifacts = sorted(pathlib.Path("dist").glob("*.whl")) + sorted(pathlib.Path("dist").glob("*.tar.gz"))
+          if len(artifacts) != 2:
+              raise SystemExit(f"expected 1 wheel + 1 sdist, got {[p.name for p in artifacts]}")
+
+          for artifact in artifacts:
+              with tempfile.TemporaryDirectory() as td:
+                  root = pathlib.Path(td)
+                  venv = root / "venv"
+                  ws = root / "workspace"
+                  (ws / ".team-status").mkdir(parents=True)
+                  subprocess.run(["python3", "-m", "venv", str(venv)], check=True)
+                  pip = venv / "bin" / "pip"
+                  py = venv / "bin" / "python"
+                  cli = venv / "bin" / "agent-monitor"
+                  subprocess.run([str(pip), "install", str(artifact.resolve())], check=True)
+
+                  assets = subprocess.run(
+                      [str(py), "-c",
+                       "from agent_monitor.server import STATIC_ASSETS; print(chr(10).join(sorted(STATIC_ASSETS)))"],
+                      capture_output=True, text=True, check=True,
+                  ).stdout.split()
+                  if "index.html" not in assets:
+                      raise SystemExit(f"installed package exposes no index.html: {assets}")
+
+                  env = {
+                      k: v for k, v in os.environ.items()
+                      if k not in ("AGENT_MONITOR_DIR", "BOARD_DIR", "BOARD_BATCH", "PYTHONPATH")
+                  }
+                  chk = subprocess.run(
+                      [str(cli), "check"], cwd=str(ws), env=env,
+                      capture_output=True, text=True, check=True,
+                  )
+                  assert "CHECK: OK" in chk.stdout, f"{artifact.name} check failed: {chk.stdout}"
+                  try:
+                      mon = subprocess.run(
+                          [str(cli), "monitor"], cwd=str(ws), env=env,
+                          capture_output=True, text=True, check=True,
+                      )
+                      url = mon.stdout.strip().splitlines()[0]
+                      assert url.startswith("http://127.0.0.1:"), f"{artifact.name} bad url: {url!r}"
+                      for rel in assets:
+                          target = "" if rel == "index.html" else rel
+                          mime = MIME[pathlib.Path(rel).suffix]
+                          with urllib.request.urlopen(url + target, timeout=5) as resp:
+                              assert resp.status == 200, f"{artifact.name} {rel} status {resp.status}"
+                              ct = resp.headers.get("Content-Type", "")
+                              assert mime in ct, f"{artifact.name} {rel} mime {ct!r}"
+                  finally:
+                      subprocess.run([str(cli), "stop"], cwd=str(ws), env=env, check=True)
+              print(f"OK: {artifact.name} verified")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Write checksums
+        run: cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - name: Create or refresh the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG" dist/*
+          fi
+
+  pypi:
+    needs: build
+    if: github.ref_type == 'tag' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: "https://pypi.org/p/agent-monitor"
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          packages-dir: dist

@@ -10,6 +10,7 @@ Usage:
                      [--no-abort|--leave-conflicts]
     wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
+    wf closeout --batch <batch> [--dry-run]
 
 Exit codes: 0 success, 1 runtime/gate/merge failure, 2 usage/profile/config.
 Every error prints ``wf: <message>`` on stderr.
@@ -1098,6 +1099,15 @@ def cmd_worktree_prune(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_closeout(args) -> int:
+    workflows = Path(__file__).resolve().parent
+    if str(workflows) not in sys.path:
+        sys.path.insert(0, str(workflows))
+    from closeout import run_closeout
+
+    return run_closeout(get_profile(), args.batch, args.dry_run)
+
+
 # ---------------------------------------------------------------------------
 # Parser and dispatch
 # ---------------------------------------------------------------------------
@@ -1178,6 +1188,11 @@ def build_parser() -> argparse.ArgumentParser:
     prune.add_argument("--into", help="Branch that must contain a branch before pruning.")
     prune.add_argument("--include-review", action="store_true", help="Also prune the review branch.")
     prune.set_defaults(func=cmd_worktree_prune)
+
+    closeout = sub.add_parser("closeout", help="Apply Phase 4 note close-out and brief archiving.")
+    closeout.add_argument("--batch", required=True, help="Batch id under the board root.")
+    closeout.add_argument("--dry-run", action="store_true", help="Print the plan and mutate nothing.")
+    closeout.set_defaults(func=cmd_closeout)
 
     return ap
 

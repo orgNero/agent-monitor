@@ -54,7 +54,9 @@ def commit_file(repo, rel, text, message):
     return git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
 
 
-class WfTestCase(unittest.TestCase):
+class WfFixture(unittest.TestCase):
+    """Shared temp workspace/profile fixtures; carries no tests of its own."""
+
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         root = pathlib.Path(self._td.name)
@@ -79,15 +81,18 @@ class WfTestCase(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def write_profile(self, repos=None, worktrees=True):
+    def write_profile(self, repos=None, worktrees=True, closeout_adapter="register-sync", forbid_wikilinks=None):
         if repos is None:
             repos = {"repo": {"path": str(self.repo), "base": f"main@{self.base_sha}"}}
+        issues = {"adapter": "obsidian-frontmatter", "root": str(self.vault), "layout": "flat"}
+        if forbid_wikilinks is not None:
+            issues["forbid_wikilinks"] = forbid_wikilinks
         data = {
             "schema_version": 1,
             "project": "proj",
-            "issues": {"adapter": "obsidian-frontmatter", "root": str(self.vault), "layout": "flat"},
+            "issues": issues,
             "briefs": {"dir": str(self.ws / "prompts")},
-            "closeout": {"adapter": "register-sync"},
+            "closeout": {"adapter": closeout_adapter},
             "repos": repos,
         }
         if worktrees:
@@ -149,6 +154,58 @@ class WfTestCase(unittest.TestCase):
             args += ["--lane", lane]
         return self.run_wf(*args, expect=0)
 
+    # ------------------------------------------------------------------
+    # closeout fixtures
+    # ------------------------------------------------------------------
+
+    def init_batch(self, lanes="C=BUG-1; AUD=audit", batch="b"):
+        self.run_board(
+            "init", "--batch", batch, "--repo", "repo",
+            "--base", f"main@{self.base_sha}", "--lanes", lanes, expect=0,
+        )
+        return batch
+
+    def set_lane(self, lane, batch="b", **fields):
+        for key, value in fields.items():
+            self.run_board("--batch", batch, f"--{key}", lane, str(value), expect=0)
+
+    def write_note(self, item, body="Body line.\n", state="open", frontmatter=True):
+        path = self.vault / "ideas" / f"{item} — topic.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not frontmatter:
+            path.write_text(body, encoding="utf-8")
+            return path
+        path.write_text(
+            "---\n"
+            f"id: {item}\n"
+            "kind: idea\n"
+            f"state: {state}\n"
+            "severity: medium\n"
+            "project: proj\n"
+            "fix_commit:\n"
+            "created: 2026-01-01 00:00\n"
+            "updated: 2026-01-01 00:00\n"
+            "---\n"
+            "\n"
+            f"{body}",
+            encoding="utf-8",
+        )
+        return path
+
+    def write_brief(self, name="BUG-1-brief.md", text="# brief\n"):
+        path = self.ws / "prompts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def write_closeout(self, lane, batch="b", text="Reviewed: shipped mechanism.\n"):
+        path = self.state / batch / "closeout" / f"{lane}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+
+class WfTestCase(WfFixture):
     # ------------------------------------------------------------------
     # preflight
     # ------------------------------------------------------------------
@@ -662,6 +719,197 @@ class WfTestCase(unittest.TestCase):
         self.assertIn(f"REMOVE: {worktree}", proc.stdout)
         self.assertIn("PRUNED: 1 worktrees, 1 branches", proc.stdout)
         self.assertFalse(worktree.exists())
+
+
+class CloseoutTest(WfFixture):
+    """`wf closeout`: deterministic Phase 4 close-out (EX-IDEA-032)."""
+
+    def prepare(self, lanes="C=BUG-1; AUD=audit", adapter="register-sync",
+                forbid_wikilinks=None, with_closeout=True):
+        self.write_profile(closeout_adapter=adapter, forbid_wikilinks=forbid_wikilinks)
+        self.init_batch(lanes)
+        brief = self.write_brief()
+        self.run_board("--batch", "b", "--brief", "C", str(brief), expect=0)
+        if with_closeout:
+            self.write_closeout("C")
+        return brief
+
+    def resolved_gates(self):
+        self.set_lane("C", state="e", branch="team/b/C", evidence=self.base_sha)
+        self.set_lane("AUD", state="d")
+
+    def archive_path(self, name="BUG-1-brief.md"):
+        return (self.ws / "prompts" / "_archive" / name).resolve()
+
+    def lane_brief(self, lane="C"):
+        doc = json.loads((self.state / "b" / "status.json").read_text(encoding="utf-8"))
+        return next(item for item in doc["lanes"] if item["id"] == lane)["brief"]
+
+    def test_full_resolve_patches_note_archives_brief_and_updates_board(self):
+        brief = self.prepare()
+        self.resolved_gates()
+        note = self.write_note("BUG-1", body="Root cause: x.\n\nMore body.\n")
+        before_body = note.read_text(encoding="utf-8").split("---\n")[2]
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        out = proc.stdout
+        self.assertIn("RESOLVE: BUG-1 lanes=C=e", out)
+        self.assertIn("state=patched", out)
+        self.assertIn("PROSE-TODO: BUG-1", out)
+        self.assertIn(
+            "SUMMARY: resolved=1 held=0 skipped=0 archived=1 board=1 errors=0", out
+        )
+
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("state: resolved", text)
+        self.assertIn("branch: team/b/C", text)
+        self.assertIn(f"fix_commit: {self.base_sha}", text)
+        self.assertRegex(text, r"updated: \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
+        self.assertEqual(text.split("---\n")[2], before_body)
+
+        dest = self.archive_path()
+        self.assertTrue(dest.is_file())
+        self.assertFalse(brief.exists())
+        self.assertEqual(self.lane_brief(), str(dest))
+
+    def test_partial_slice_holds_note_and_brief(self):
+        brief = self.prepare(lanes="C=BUG-1; D=BUG-1; AUD=audit")
+        self.set_lane("C", state="e", evidence=self.base_sha)
+        self.set_lane("D", state="x")
+        self.set_lane("AUD", state="d")
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("HOLD: BUG-1 reason=partial-slice", proc.stdout)
+        self.assertIn("SUMMARY: resolved=0 held=1", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertTrue(brief.exists())
+        self.assertFalse((self.ws / "prompts" / "_archive").exists())
+
+    def test_failed_lane_is_skipped_with_zero_writes(self):
+        brief = self.prepare()
+        self.set_lane("C", state="x")
+        self.set_lane("AUD", state="d")
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("HOLD: BUG-1 reason=partial-slice lanes=C=x", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertTrue(brief.exists())
+
+    def test_aud_not_passed_holds(self):
+        self.prepare()
+        self.set_lane("C", state="e", evidence=self.base_sha)
+        self.set_lane("AUD", state="b")
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("HOLD: BUG-1 reason=aud-not-passed", proc.stdout)
+        self.assertIn("AUD=b", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+
+    def test_missing_closeout_summary_holds(self):
+        self.prepare(with_closeout=False)
+        self.resolved_gates()
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("HOLD: BUG-1 reason=closeout-missing", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+
+    def test_no_fix_commit_holds(self):
+        self.prepare()
+        self.set_lane("C", state="e")
+        self.set_lane("AUD", state="d")
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("HOLD: BUG-1 reason=no-fix-commit", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+
+    def test_dry_run_plans_and_writes_nothing(self):
+        brief = self.prepare()
+        self.resolved_gates()
+        note = self.write_note("BUG-1")
+        before_note = note.read_bytes()
+        status_before = (self.state / "b" / "status.json").read_bytes()
+        prompts_before = sorted(path.name for path in (self.ws / "prompts").iterdir())
+
+        proc = self.run_wf("closeout", "--batch", "b", "--dry-run", expect=0)
+        out = proc.stdout
+        self.assertIn("RESOLVE: BUG-1", out)
+        self.assertIn("PLAN: note=", out)
+        self.assertIn("PLAN: move ", out)
+        self.assertIn("PLAN: board --batch b --brief C", out)
+        self.assertEqual(note.read_bytes(), before_note)
+        self.assertEqual((self.state / "b" / "status.json").read_bytes(), status_before)
+        self.assertEqual(sorted(path.name for path in (self.ws / "prompts").iterdir()), prompts_before)
+        self.assertFalse((self.ws / "prompts" / "_archive").exists())
+        self.assertTrue(brief.exists())
+
+    def test_rerun_is_idempotent(self):
+        self.prepare()
+        self.resolved_gates()
+        note = self.write_note("BUG-1")
+        self.run_wf("closeout", "--batch", "b", expect=0)
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        self.assertIn("state=already-resolved", proc.stdout)
+        text = note.read_text(encoding="utf-8")
+        self.assertEqual(len([line for line in text.splitlines() if line.startswith("state:")]), 1)
+        self.assertIn("state: resolved", text)
+        archived = list((self.ws / "prompts" / "_archive").iterdir())
+        self.assertEqual(len(archived), 1)
+        self.assertIn("archived=0 board=0", proc.stdout)
+
+    def test_wikilink_violation_holds_and_exits_1(self):
+        brief = self.prepare(forbid_wikilinks=True)
+        self.resolved_gates()
+        note = self.write_note("BUG-1", body="See [[Other note]].\n")
+        before = note.read_bytes()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=1)
+        self.assertIn("HOLD: BUG-1 reason=wikilinks", proc.stdout)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertTrue(brief.exists())
+
+    def test_manual_adapter_archives_brief_and_leaves_note(self):
+        self.prepare(adapter="none")
+        self.resolved_gates()
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=0)
+        out = proc.stdout
+        self.assertIn("RESOLVE: BUG-1", out)
+        self.assertIn("state=skipped", out)
+        self.assertIn("SUMMARY: resolved=0 held=0 skipped=1 archived=1 board=1", out)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertTrue(self.archive_path().is_file())
+
+    def test_archive_collision_errors_and_preserves_both_files(self):
+        brief = self.prepare()
+        self.resolved_gates()
+        note = self.write_note("BUG-1")
+        before = note.read_bytes()
+        dest = self.archive_path()
+        dest.parent.mkdir(parents=True)
+        dest.write_text("different bytes\n", encoding="utf-8")
+
+        proc = self.run_wf("closeout", "--batch", "b", expect=1)
+        self.assertIn("ERROR: C code=archive-collision", proc.stdout)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "different bytes\n")
+        self.assertEqual(brief.read_text(encoding="utf-8"), "# brief\n")
+        self.assertEqual(note.read_bytes(), before)
+
+    def test_no_frontmatter_is_an_error(self):
+        self.prepare()
+        self.resolved_gates()
+        note = self.write_note("BUG-1", body="No frontmatter here.\n", frontmatter=False)
+        proc = self.run_wf("closeout", "--batch", "b", expect=1)
+        self.assertIn("ERROR: BUG-1 code=note-no-frontmatter", proc.stdout)
 
 
 class LinkEnvDegradationTest(unittest.TestCase):

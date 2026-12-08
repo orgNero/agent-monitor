@@ -49,6 +49,8 @@ packages = ["agent_monitor"]
 "brief.html" = "agent_monitor/_assets/brief.html"
 "ui" = "agent_monitor/_assets/ui"
 
+# Lean tool distribution: the sdist ships only what installing the tool needs.
+# Repo-only trees are excluded here, and the wheel ships none of them anyway.
 [tool.hatch.build.targets.sdist]
 include = [
   "/agent_monitor",
@@ -60,3 +62,4 @@ include = [
   "/LICENSE",
   "/pyproject.toml",
 ]
+exclude = ["/tests", "/workflows", "/.github", "/assets"]

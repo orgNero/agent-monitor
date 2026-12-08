@@ -351,12 +351,13 @@ def cmd_use(a):
     state.rebuild_index()
     print(f"bound to {batch}")
 
-
-def cmd_index(_a):
-    state.lock()
-    payload = state.rebuild_index()
-    print(f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}")
-
+def cmd_index(a):
+    if a not in ([], ["--if-stale"]):
+        state.die(f"bad index argument {' '.join(a)}; use [--if-stale]")
+    if not a: state.lock()
+    payload = state.rebuild_index() if not a else state.refresh_index_if_stale()
+    print(f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}" if payload else
+          "index fresh or no live batch — nothing written")
 
 def cmd_gc(a):
     opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, boolean_flags=("dry_run",),
@@ -396,7 +397,6 @@ def cmd_gc(a):
         state.CUR.unlink()
     state.rebuild_index()
     print(f"archived {len(archived)} batch(es) -> {adir}" if archived else "nothing to archive")
-
 
 def cmd_check(a):
     items_arg = ""

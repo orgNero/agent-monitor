@@ -1952,6 +1952,94 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["reason"], "stuck")
 
+    def test_monitor_tick_records_stuck_alert_for_queued_lanes(self):
+        self.run_board(
+            "init", "--batch", "20261207-0905", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_tick",
+        )
+        r = self.run_board(
+            "monitor", sid="ses_tick", extra_env={"BOARD_INDEX_REFRESH_MS": "50"},
+        )
+        url = r.stdout.strip()
+        self.assertTrue(url.startswith("http://127.0.0.1:"))
+        init_ts = json.loads((self.state / "batches.json").read_text())["ts"]
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        # Direct JSON write only: no board command, so no lane write can refresh the index.
+        self._backdate_lanes("20261207-0905", at_ms=old)
+        idx = {}
+        for _ in range(40):
+            with urllib.request.urlopen(url + "batches.json") as resp:
+                idx = json.loads(resp.read().decode("utf-8"))
+            if idx.get("alerts"):
+                break
+            time.sleep(0.1)
+        alerts = idx.get("alerts") or []
+        self.assertEqual(
+            sorted((a["lane"], a["reason"], a["since"], a["kind"]) for a in alerts),
+            [("A", "stuck", old, "team"), ("B", "stuck", old, "team")],
+        )
+        doc = json.loads((self.state / "20261207-0905" / "status.json").read_text())
+        self.assertEqual([(l["state"], l["at"]) for l in doc["lanes"]], [("q", old), ("q", old)])
+        self.assertGreater(json.loads((self.state / "batches.json").read_text())["ts"], init_ts)
+
+    def test_index_if_stale_noop_when_fresh(self):
+        self.run_board(
+            "init", "--batch", "20261207-0906", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101",
+            sid="ses_idx_fresh",
+        )
+        before = (self.state / "batches.json").read_bytes()
+        r = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "600000"},
+        )
+        self.assertIn("nothing written", r.stdout)
+        self.assertEqual((self.state / "batches.json").read_bytes(), before)
+
+    def test_index_if_stale_skips_done_batch(self):
+        self.run_board(
+            "init", "--batch", "20261207-0907", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_idx_done",
+        )
+        self.run_board("--done", sid="ses_idx_done")
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        self._backdate_lanes("20261207-0907", at_ms=old)
+        before = (self.state / "batches.json").read_bytes()
+        r = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("nothing written", r.stdout)
+        idx = json.loads((self.state / "batches.json").read_text())
+        self.assertEqual(idx.get("alerts") or [], [])
+        self.assertEqual((self.state / "batches.json").read_bytes(), before)
+
+    def test_index_if_stale_rebuilds_without_duplicates(self):
+        self.run_board(
+            "init", "--batch", "20261207-0908", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=BUG-101; B=BUG-102",
+            sid="ses_idx_dup",
+        )
+        old = int(time.time() * 1000) - 40 * 60 * 1000
+        self._backdate_lanes("20261207-0908", at_ms=old)
+        first = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("indexed", first.stdout)
+        alerts1 = json.loads((self.state / "batches.json").read_text())["alerts"]
+        self.assertEqual(
+            sorted((a["lane"], a["reason"], a["since"]) for a in alerts1),
+            [("A", "stuck", old), ("B", "stuck", old)],
+        )
+        self.assertNotIn("notified_at", alerts1[0])
+        time.sleep(0.01)
+        second = self.run_board(
+            "index", "--if-stale", extra_env={"BOARD_INDEX_REFRESH_MS": "1"},
+        )
+        self.assertIn("indexed", second.stdout)
+        alerts2 = json.loads((self.state / "batches.json").read_text())["alerts"]
+        self.assertEqual(alerts2, alerts1)
+
     def test_package_size_ceiling_and_stdlib_only_imports(self):
         pkg_dir = REPO_DIR / "agent_monitor"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]

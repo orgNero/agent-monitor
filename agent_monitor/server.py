@@ -11,6 +11,7 @@ import socket
 import socketserver
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -302,6 +303,16 @@ def cmd_stop(_a):
         print("no tracked board server running")
 
 
+def _index_ticker():
+    """Refresh the index/alerts while a live batch exists; the HTTP handler stays read-only."""
+    while True:
+        try:
+            state.refresh_index_if_stale()
+        except Exception:
+            pass
+        time.sleep(max(0.05, state.index_refresh_ms() / 1000))
+
+
 def cmd_httpd(a):
     if not a:
         state.die("_httpd needs <port>")
@@ -319,6 +330,7 @@ def cmd_httpd(a):
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
+    threading.Thread(target=_index_ticker, name="board-index-ticker", daemon=True).start()
     try:
         httpd.serve_forever()
     finally:

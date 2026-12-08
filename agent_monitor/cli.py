@@ -9,7 +9,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board health [--json]                       # read-only health snapshot (server/watchers/lock/state/links)
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
   board check [--items "..."] [--repo R]       # check active runs & overlaps
-  board index                                  # rebuild batches.json index
+  board index [--if-stale]                      # rebuild batches.json index (--if-stale: only when live and stale)
   board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
   board project [--json]                       # read & validate .team-status/project.json
   board verify-base <batch> [--lane L]         # advisory base-SHA check for done lanes (records lane.verify)

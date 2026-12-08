@@ -13,6 +13,7 @@ CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 STALE_MS = 12 * 3600 * 1000
 THRESHOLDS = {"stale_ms": STALE_MS, "heartbeat_warn_ms": 5 * 60 * 1000, "stuck_ms": 15 * 60 * 1000}  # emitted in batches.json for UI/watcher consumption
+INDEX_REFRESH_MS = 20_000  # periodic index/alerts refresh window; BOARD_INDEX_REFRESH_MS overrides
 MAX_PULSE_HISTORY = 25
 TERMINAL_STATES = frozenset({"d", "e", "x"})
 DEFAULT_ITEM_RE = r"\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b"
@@ -99,6 +100,14 @@ def lock():
     _LOCK_FH = open(LOCK, "a+")
     fcntl.flock(_LOCK_FH, fcntl.LOCK_EX)
     return _LOCK_FH
+
+
+def _try_lock():
+    """Non-blocking `lock()`: return the open fd, or None when another writer holds it."""
+    try: fh = open(LOCK, "a+")
+    except OSError: return None
+    try: fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB); return fh
+    except OSError: fh.close(); return None
 
 
 def session_id():
@@ -257,6 +266,23 @@ def rebuild_index():
     return payload
 
 
+def index_refresh_ms():
+    val = os.environ.get("BOARD_INDEX_REFRESH_MS") or ""
+    return int(val) if val.isdigit() and int(val) > 0 else INDEX_REFRESH_MS
+
+
+def refresh_index_if_stale(max_age_ms=None):
+    """Refresh when a live batch exists and batches.json is older than the window; not safe under the board lock."""
+    now_ms = int(time.time() * 1000)
+    if not any(is_live_batch(doc, now_ms) for _, doc in iter_batches()): return None
+    try: ts = int(json.loads(INDEX_FILE.read_text()).get("ts") or 0)
+    except (OSError, ValueError, TypeError, AttributeError): ts = 0
+    if now_ms - ts < (index_refresh_ms() if max_age_ms is None else max_age_ms): return None
+    if (fh := _try_lock()) is None: return None
+    try: return rebuild_index()
+    finally: fh.close()
+
+
 def check_overlaps(item_ids, repo_names=None, exclude=None):
     """Return (live_item_conflicts, stale_item_overlaps, live_repo_overlaps)."""
     now_ms = int(time.time() * 1000)
@@ -285,7 +311,6 @@ def check_overlaps(item_ids, repo_names=None, exclude=None):
                 live_repos.append((bid, [(r, other_repos.get(r, "")) for r in rhit]))
     return live_items, stale_items, live_repos
 
-
 def bind(batch, update_current=True):
     """Bind the calling agent session to a batch, so concurrent leads never share one."""
     sid = session_id()
@@ -300,7 +325,6 @@ def bind(batch, update_current=True):
     tmp = SESS.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(m, indent=1) + "\n")
     tmp.replace(SESS)
-
 
 def current_batch(for_write=False):
     env = os.environ.get("BOARD_BATCH")
@@ -340,10 +364,8 @@ def current_batch(for_write=False):
             return b
     die("no batch for this shell; pass --batch <batch>, run `board use <batch>`, or `board init ...`")
 
-
 def status_path(batch):
     return ROOT / batch / "status.json"
-
 
 def _batch_doc(batch):
     try:
@@ -352,13 +374,11 @@ def _batch_doc(batch):
         return None
     return doc if isinstance(doc, dict) else None
 
-
 def load(batch):
     p = status_path(batch)
     if not p.exists():
         die(f"no board at {p}; run `board init` first")
     return p, json.loads(p.read_text())
-
 
 def save(p, d):
     d["ts"] = int(time.time() * 1000)
@@ -368,13 +388,11 @@ def save(p, d):
     tmp.replace(p)
     rebuild_index()
 
-
 def find_lane(d, lid):
     for lane in d["lanes"]:
         if lane["id"] == lid:
             return lane
     return None
-
 
 def lane_or_die(d, lid):
     lane = find_lane(d, lid)
@@ -382,7 +400,6 @@ def lane_or_die(d, lid):
         known = ", ".join(x["id"] for x in d["lanes"]) or "none"
         die(f"unknown lane {lid!r} (known: {known}); add it with --add")
     return lane
-
 
 def parse_repos_spec(spec):
     repos = {}
@@ -399,7 +416,6 @@ def parse_repos_spec(spec):
         repos[rname] = rbase
     return repos
 
-
 def sync_legacy_repo_fields(d):
     repos = d.get("repos") or {}
     if len(repos) == 1:
@@ -409,7 +425,6 @@ def sync_legacy_repo_fields(d):
         d["repo"] = ", ".join(repos.keys())
         d["base"] = ""
 
-
 def _new_lane(lid, items, now, ts_str, state="q"):
     return {
         "id": lid, "repo": "", "items": items, "state": state,
@@ -417,7 +432,6 @@ def _new_lane(lid, items, now, ts_str, state="q"):
         "evidence": "", "note": "", "at": now,
         "history": [{"at": now, "t": ts_str, "kind": "init", "state": state}],
     }
-
 
 def _next_batch_id(prefix):
     base = f"{prefix}-{time.strftime('%Y%m%d-%H%M')}"
@@ -428,13 +442,11 @@ def _next_batch_id(prefix):
         n += 1
     return f"{base}-{n}"
 
-
 def _format_item_hits(hits):
     return "; ".join(
         f"{bid} ({', '.join(f'{item}@{lid}' for item, lid in pairs)})"
         for bid, pairs in hits
     )
-
 
 def _check_and_warn_overlaps(batch, item_ids, repo_names, allow_overlap=False):
     live_items, stale_items, live_repos = check_overlaps(item_ids, repo_names, exclude=batch)
@@ -455,7 +467,6 @@ def _check_and_warn_overlaps(batch, item_ids, repo_names, allow_overlap=False):
         else:
             die(f"{msg}; exclude overlapping items or pass --allow-overlap")
 
-
 def apply_update(d, token):
     m = re.match(r"^([A-Z][A-Za-z0-9_.-]*)=([a-zA-Z-]+)(?::([^:]*))?(?::([^:]*))?$", token)
     if not m:
@@ -471,7 +482,6 @@ def apply_update(d, token):
     if branch is not None and branch != "":
         lane["branch"] = branch
     return lid
-
 
 def age_of(lane, d):
     at = lane.get("at") or d.get("ts") or 0

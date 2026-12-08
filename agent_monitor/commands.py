@@ -145,9 +145,7 @@ def _register_single_lane(kind, opts, command):
         state.die(f"{p} already exists; pass a distinct --id")
     default_state = "b" if kind == "ship" else ("r" if kind == "agent" else "q")
     raw_state = opts.get("state") or default_state
-    lane_state = state.STATES.get(raw_state.lower())
-    if lane_state is None:
-        state.die(f"unknown state {raw_state!r}; use q b w r v d x e")
+    lane_state = state.coerce_state(raw_state)
     repos = {}
     if opts.get("repos"):
         repos.update(state.parse_repos_spec(opts["repos"]))
@@ -265,10 +263,7 @@ def cmd_agent(a):
         lane["state"] = "x"
         d["done"] = True
     elif opts.get("state"):
-        st = state.STATES.get(opts["state"].lower())
-        if st is None:
-            state.die(f"unknown state {opts['state']!r}; use q b w r v d x e")
-        lane["state"] = st
+        lane["state"] = state.coerce_state(opts["state"])
 
     if "items" in opts:
         new_ids = state.extract_item_ids(opts["items"])

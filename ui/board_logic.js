@@ -3,13 +3,14 @@ export const LBL = {
   b: 'briefing',
   w: 'brief-ready',
   r: 'implementing',
+  a: 'reviewing',
   v: 'revising',
   d: 'done',
   x: 'failed',
   e: 'merged',
 };
 
-export const STATE_ORDER = ['b', 'w', 'r', 'v', 'q', 'x', 'd', 'e'];
+export const STATE_ORDER = ['b', 'w', 'r', 'a', 'v', 'q', 'x', 'd', 'e'];
 export let STALE_MS = 12 * 3600 * 1000;
 export let STUCK_LANE_MS = 15 * 60 * 1000;
 export let HEARTBEAT_WARN_SEC = 300;
@@ -291,7 +292,7 @@ export function partitionBatches(rawBatches, detailMap, now = Date.now()) {
 export function deriveMonitorSummary(activeBatches) {
   const repoOwners = new Map();
   const itemOwners = new Map();
-  const totals = { b: 0, w: 0, r: 0, v: 0, q: 0, d: 0, x: 0, e: 0 };
+  const totals = { b: 0, w: 0, r: 0, a: 0, v: 0, q: 0, d: 0, x: 0, e: 0 };
   const kindCounts = { team: 0, ship: 0, agent: 0 };
   const list = activeBatches || [];
   const activeTok = aggregateActiveTokens(list);

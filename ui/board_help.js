@@ -11,6 +11,7 @@ export const HELP_SECTIONS = [
       ['b briefing', 'brief authoring in flight'],
       ['w brief-ready', 'brief READY (or BRIEF: direct); waiting for an implementer slot'],
       ['r implementing', 'implementation or active agent work in flight'],
+      ['a reviewing', 'diff/code audit in flight (AUD lanes)'],
       ['v revising', 'revision or follow-up pass'],
       ['d done', 'implementation committed (or meta lane complete) — never used for finished briefs'],
       ['x failed', 'blocked or failed; reset with board retry LANE'],

@@ -26,8 +26,8 @@ WATCHERS = (
 # A running watcher whose last poll is older than this is treated as wedged.
 COLLECTOR_STALE_MS = 60_000
 # Lane states that produce activity; a running lane with no recorded session is
-# invisible to every session-keyed watcher.
-RUNNING_LANE_STATES = frozenset({"r", "v"})
+# invisible to every session-keyed watcher. Reviewing (`a`) lanes are live too.
+RUNNING_LANE_STATES = frozenset({"r", "a", "v"})
 
 HEALTH_USAGE = "[--json]"
 

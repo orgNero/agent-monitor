@@ -328,9 +328,10 @@ class AgentMonitorTest(unittest.TestCase):
             self.assertIn("/ui/brief.css", body)
             self.assertIn("/ui/brief_ui.js", body)
 
-        # All 6 /ui/* assets are served with explicit CSS/JS Content-Type
+        # All 7 /ui/* assets are served with explicit CSS/JS Content-Type
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_feed.js": "text/javascript",
             "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
@@ -345,6 +346,7 @@ class AgentMonitorTest(unittest.TestCase):
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
                     self.assertIn("./board_help.js", content)
+                    self.assertIn("./board_feed.js", content)
 
         # Unlisted /ui/ paths and non-allowlisted repo files return 404 (never expose CODE_DIR)
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
@@ -1748,6 +1750,7 @@ class AgentMonitorTest(unittest.TestCase):
 
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_feed.js": "text/javascript",
             "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
@@ -1762,6 +1765,7 @@ class AgentMonitorTest(unittest.TestCase):
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
                     self.assertIn("./board_help.js", content)
+                    self.assertIn("./board_feed.js", content)
 
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -2993,6 +2997,52 @@ class AgentMonitorTest(unittest.TestCase):
         r = self.run_board("--batch", "nope", "digest", expect=2)
         self.assertIn("unknown batch", r.stderr)
         self.assertEqual(r.stdout, "")
+
+    def test_reviewing_state_aliases_and_liveness(self):
+        self.run_board(
+            "init", "--batch", "20261208-2100", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-039", sid="ses_review",
+        )
+        self.run_board("A=reviewing", sid="ses_review")
+        doc = json.loads((self.state / "20261208-2100" / "status.json").read_text())
+        self.assertEqual(doc["lanes"][0]["state"], "a")
+
+        self.run_board("A=audit", sid="ses_review")
+        self.assertEqual(
+            json.loads((self.state / "20261208-2100" / "status.json").read_text())["lanes"][0]["state"],
+            "a",
+        )
+
+        self.run_board("A=review", sid="ses_review")
+        self.assertEqual(
+            json.loads((self.state / "20261208-2100" / "status.json").read_text())["lanes"][0]["state"],
+            "a",
+        )
+        self.assertIn("reviewing", self.run_board("show", "--md", sid="ses_review").stdout)
+
+        # The index reflects the new state and `a` stays non-terminal: a stale
+        # reviewing lane must still raise a stuck alert.
+        self.run_board("index", sid="ses_review")
+        idx = json.loads((self.state / "batches.json").read_text())
+        row = next(r for r in idx["batches"] if r["batch"] == "20261208-2100")
+        self.assertEqual(row["states"], {"a": 1})
+        self._backdate_lanes(
+            "20261208-2100", at_ms=int(time.time() * 1000) - 20 * 60 * 1000,
+        )
+        self.run_board("index", sid="ses_review")
+        idx = json.loads((self.state / "batches.json").read_text())
+        alerts = [a for a in idx.get("alerts") or [] if a["lane"] == "A"]
+        self.assertEqual([a["reason"] for a in alerts], ["stuck"])
+
+        # `rev` keeps its `v` meaning; only review aliases move to `a`.
+        self.run_board("A=rev", sid="ses_review")
+        self.assertEqual(
+            json.loads((self.state / "20261208-2100" / "status.json").read_text())["lanes"][0]["state"],
+            "v",
+        )
+
+        r = self.run_board("A=nope", sid="ses_review", expect=2)
+        self.assertIn("use q b w r a v d x e", r.stderr)
 
 
 if __name__ == "__main__":

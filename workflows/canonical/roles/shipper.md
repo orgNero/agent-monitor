@@ -33,7 +33,8 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    - Brief written: `$BOARD A=w --brief A <BRIEFS_DIR>/<ID>.md` (or `--brief A direct` on operator/auto-direct).
    - Implementer launched: `$BOARD A=r --session A <impl-session-id>`.
    - Implementer done/blocked: `$BOARD A=d:<sha>` (or `A=x --note A "<blocker>"`).
-   - Reviewer launched/done: `$BOARD --add AUD "diff review" AUD=r --session AUD <rev-session-id>` → `AUD=d` (or `AUD=x --note AUD "<blocker>"`).
+   - Reviewer launched/done: `$BOARD --add AUD "diff review" AUD=a --session AUD <rev-session-id>` → `AUD=d` (or `AUD=x --note AUD "<blocker>"`).
+   - Approved `NEEDS-FIX` repair: `$BOARD AUD=v` while the fix runs, then `$BOARD AUD=a --session AUD <new-rev-session-id>` for re-audit.
    - Brief archived & finished: `$BOARD --brief A <BRIEFS_ARCHIVE>/<ID>.md --done` (or `--done` when `BRIEF: direct` / aborted).
 
 ## Phase 1 — Brief authoring (this session, interactive)
@@ -104,7 +105,10 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
      `<BRIEFS_DIR>/` until review completes.
    - If `VERDICT: NEEDS-FIX`, surface the `BLOCKER` findings, leave the brief in
      `<BRIEFS_DIR>/`, and ask the operator before launching any fix pass (never
-     silently amend or widen scope).
+     silently amend or widen scope). If approved, set `AUD=v` while the repair
+     runs, then after the fix commit and green gates move the same lane back to
+     `AUD=a --session AUD <new-rev-session-id>` for re-audit. A blocking or
+     declined `NEEDS-FIX` leaves it `x` (`--note AUD "<blocker>"`).
    - If `VERDICT: PASS`, keep the brief in `<BRIEFS_DIR>/` and continue to
      Phase 3; it is archived only after the merge gate (never delete it).
 4. Finish with a short report: brief path (and archived path), issue note updated,

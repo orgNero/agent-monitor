@@ -1316,6 +1316,18 @@ describe('structured history events (EX-IDEA-011)', () => {
     assert.ok(!items[4].includes('+59s'));
   });
 
+  it('renders retry events as from → state transitions', () => {
+    const lane = {
+      id: 'A',
+      history: [
+        { kind: 'retry', from: 'x', state: 'q', at: START },
+      ],
+    };
+    const html = historyRow(lane, {});
+    assert.ok(html.includes('<span class="b s-x">failed</span> <span class="dim">→</span> <span class="b s-q">queued</span>'));
+    assert.ok(!html.includes('updated'));
+  });
+
   it('legacy events without structured fields keep derivation and kind inference', () => {
     const lane = {
       id: 'A',

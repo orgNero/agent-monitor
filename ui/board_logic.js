@@ -653,7 +653,7 @@ export function historyRow(l, s) {
       } else if (type === 'verify') {
         main = `<span class="b s-pulse">verify</span> <span class="dim">base ${esc(ev.result || '?')}</span>` +
           (ev.reason ? ` <span class="dim">${esc(ev.reason)}</span>` : '');
-      } else if (type === 'transition' && ev.from) {
+      } else if ((type === 'transition' || type === 'retry') && ev.from) {
         main = `${badge(ev.from)} <span class="dim">→</span> ${badge(ev.state)}`;
       } else {
         main = `${badge(ev.state)} <span class="dim">updated</span>`;

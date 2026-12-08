@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -1413,6 +1414,352 @@ class AdapterJsonlDriftTest(_BoardFixtureMixin, unittest.TestCase):
         self.assertIn(
             f"no transcript for session {sid} after "
             f"{self.drift.DRIFT_MISS_POLLS} polls", text)
+
+
+class HookWebhookBoundaryTest(_BoardFixtureMixin, unittest.TestCase):
+    """Pin hook_adapter's loopback webhook boundary: 64 KiB cap, parse atomicity, bind refusal."""
+
+    def setUp(self):
+        self._servers = []
+        self._setup_board()
+        # Replace the board symlink with a recorder so dispatch argv is observable.
+        self.board.unlink()
+        self.calls_log = self.ws / "board-calls.log"
+        self.board.write_text(
+            "import sys, pathlib\n"
+            f"with pathlib.Path({str(self.calls_log)!r}).open(\"a\", encoding=\"utf-8\") as fh:\n"
+            "    fh.write(\" \".join(sys.argv[1:]) + \"\\n\")\n",
+            encoding="utf-8",
+        )
+        self.mod = _load_module("hook_adapter_webhook_boundary", HOOK_ADAPTER_BIN)
+
+    def tearDown(self):
+        for server, thread in reversed(getattr(self, "_servers", [])):
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+        self._servers = []
+        if hasattr(self, "ws"):
+            self._teardown_board()
+
+    # --- helpers ---------------------------------------------------------
+
+    def _calls(self):
+        if not self.calls_log.exists():
+            return []
+        return [line for line in self.calls_log.read_text(encoding="utf-8").splitlines() if line]
+
+    def _pulses(self):
+        return [c for c in self._calls() if c.split(" ", 1)[0] == "pulse"]
+
+    def _usages(self):
+        return [c for c in self._calls() if c.split(" ", 1)[0] == "usage"]
+
+    def _assert_calls(self, n_pulses, n_usages=0):
+        self.assertEqual(len(self._pulses()), n_pulses)
+        self.assertEqual(len(self._usages()), n_usages)
+
+    def _serve(self, host="127.0.0.1"):
+        server = self.mod.make_webhook_server(host, 0, self.board, self.state)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self._servers.append((server, thread))
+        return server, server.server_address[1]
+
+    def _request_head(self, method="POST", path="/", headers=()):
+        lines = [f"{method} {path} HTTP/1.0", "Host: 127.0.0.1"]
+        lines.extend(f"{name}: {value}" for name, value in headers)
+        return ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+
+    def _post_raw(self, port, head, body=b"", half_close=False):
+        """Send `head + body`, then read exactly the Content-Length-framed response body."""
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            sock.sendall(head + body)
+            if half_close:
+                sock.shutdown(socket.SHUT_WR)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            header_block, _, rest = buf.partition(b"\r\n\r\n")
+            lines = header_block.decode("iso-8859-1").split("\r\n")
+            status = int(lines[0].split()[1])
+            headers = {}
+            for line in lines[1:]:
+                name, sep, value = line.partition(":")
+                if sep:
+                    headers[name.strip().lower()] = value.strip()
+            need = int(headers.get("content-length", "0"))
+            data = rest
+            while len(data) < need:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            return status, headers, data[:need]
+        finally:
+            sock.close()
+
+    def _post_json(self, port, payload, path="/"):
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        head = self._request_head(path=path, headers=[("Content-Length", str(len(body)))])
+        status, headers, resp = self._post_raw(port, head, body)
+        return status, json.loads(resp.decode("utf-8"))
+
+    # --- tests -----------------------------------------------------------
+
+    def test_declared_content_length_boundary_at_64_kib(self):
+        _server, port = self._serve()
+        base = {"session_id": "s1", "activity": "working", "pad": ""}
+        overhead = len(json.dumps(base).encode("utf-8"))
+        body = json.dumps(
+            {**base, "pad": "x" * (self.mod.MAX_BODY_BYTES - overhead)}
+        ).encode("utf-8")
+        self.assertEqual(len(body), self.mod.MAX_BODY_BYTES)
+
+        status, _headers, resp = self._post_raw(
+            port,
+            self._request_head(headers=[("Content-Length", str(self.mod.MAX_BODY_BYTES))]),
+            body,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": True, "pulses": 1, "usages": 0})
+        self._assert_calls(1)
+
+        # One byte over the cap is rejected from the headers alone (no body sent).
+        status, _headers, resp = self._post_raw(
+            port,
+            self._request_head(headers=[("Content-Length", str(self.mod.MAX_BODY_BYTES + 1))]),
+        )
+        self.assertEqual(status, 413)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": False, "error": "payload too large"})
+        self._assert_calls(1)
+
+    def test_body_without_content_length_capped_at_64_kib(self):
+        _server, port = self._serve()
+
+        status, _headers, resp = self._post_raw(
+            port, self._request_head(), b"x" * (self.mod.MAX_BODY_BYTES + 1), half_close=True
+        )
+        self.assertEqual(status, 413)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": False, "error": "payload too large"})
+        self._assert_calls(0)
+
+        status, _headers, resp = self._post_raw(port, self._request_head(), b"", half_close=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": True, "pulses": 0, "usages": 0})
+        self._assert_calls(0)
+
+    def test_empty_and_shape_edges(self):
+        _server, port = self._serve()
+
+        cases = [
+            (b"", [("Content-Length", "0")], 200, {"ok": True, "pulses": 0, "usages": 0}),
+            (b"   \n", [("Content-Length", "4")], 200, {"ok": True, "pulses": 0, "usages": 0}),
+            (b"[1, 2]", None, 400, {"ok": False, "error": "invalid json payload"}),
+            (b"7", None, 400, {"ok": False, "error": "invalid json payload"}),
+            (b"{not-json", None, 400, {"ok": False, "error": "invalid json payload"}),
+        ]
+        for body, cl_headers, want_status, want_payload in cases:
+            headers = cl_headers or [("Content-Length", str(len(body)))]
+            with self.subTest(body=body):
+                status, _headers, resp = self._post_raw(port, self._request_head(headers=headers), body)
+                self.assertEqual(status, want_status)
+                self.assertEqual(json.loads(resp.decode("utf-8")), want_payload)
+        self._assert_calls(0)
+
+    def test_mixed_ndjson_is_atomic_no_partial_dispatch(self):
+        _server, port = self._serve()
+        good = json.dumps({"session_id": "s1", "activity": "working"})
+        for bad_body, label in (
+            (good + "\nOOPS\n", "unparseable line"),
+            (good + "\n123\n", "non-object line"),
+        ):
+            with self.subTest(label=label):
+                status, payload = self._post_json(port, bad_body.encode("utf-8"))
+                self.assertEqual(status, 400)
+                self.assertEqual(payload, {"ok": False, "error": "invalid json payload"})
+                self._assert_calls(0)
+
+        # Control: two valid lines dispatch both events.
+        status, payload = self._post_json(port, f"{good}\n{good}\n".encode("utf-8"))
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "pulses": 2, "usages": 0})
+        self._assert_calls(2)
+
+    def test_duplicate_events_dispatch_identically(self):
+        """No adapter-level dedupe; identical pulses are idempotent on lane state via cmd_pulse."""
+        _server, port = self._serve()
+        line = json.dumps({"session_id": "s_dup", "activity": "working"})
+        status, payload = self._post_json(port, f"{line}\n{line}\n".encode("utf-8"))
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "pulses": 2, "usages": 0})
+
+        pulses = self._pulses()
+        self.assertEqual(len(pulses), 2)
+        self.assertEqual(pulses[0], pulses[1])
+        self.assertEqual(pulses[0], "pulse --session s_dup working")
+
+    def test_malformed_content_length_and_method_guards(self):
+        _server, port = self._serve()
+
+        for raw_len in ("abc", "-1"):
+            with self.subTest(content_length=raw_len):
+                status, _headers, resp = self._post_raw(
+                    port, self._request_head(headers=[("Content-Length", raw_len)])
+                )
+                self.assertEqual(status, 400)
+                self.assertEqual(
+                    json.loads(resp.decode("utf-8")),
+                    {"ok": False, "error": "invalid content-length"},
+                )
+
+        status, _headers, resp = self._post_raw(port, self._request_head(path="/nope"))
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": False, "error": "not found"})
+
+        for method in ("GET", "PUT", "DELETE"):
+            with self.subTest(method=method):
+                status, _headers, resp = self._post_raw(port, self._request_head(method=method))
+                self.assertEqual(status, 405)
+                self.assertEqual(
+                    json.loads(resp.decode("utf-8")),
+                    {"ok": False, "error": "method not allowed"},
+                )
+
+        # OPTIONS has no handler method; the base class answers 501.
+        status, _headers, _resp = self._post_raw(port, self._request_head(method="OPTIONS"))
+        self.assertEqual(status, 501)
+
+        # Query strings are stripped from the dispatch path.
+        status, payload = self._post_json(
+            port, {"session_id": "s1", "activity": "working"}, path="/hook?batch=B1"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "pulses": 1, "usages": 0})
+        self._assert_calls(1)
+
+    def test_chunked_body_without_content_length(self):
+        _server, port = self._serve()
+        event = json.dumps({"session_id": "s1", "activity": "working"}).encode("utf-8")
+        chunked = f"{len(event):x}\r\n".encode("ascii") + event + b"\r\n0\r\n\r\n"
+        status, _headers, resp = self._post_raw(
+            port,
+            self._request_head(headers=[("Transfer-Encoding", "chunked")]),
+            chunked,
+            half_close=True,
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(json.loads(resp.decode("utf-8")), {"ok": False, "error": "invalid json payload"})
+        self._assert_calls(0)
+
+    def test_concurrent_posts_are_serialized_safely(self):
+        _server, port = self._serve()
+        barrier = threading.Barrier(2)
+        results = []
+        results_lock = threading.Lock()
+
+        def post(session_id):
+            barrier.wait(timeout=5)
+            status, payload = self._post_json(
+                port, {"session_id": session_id, "activity": "working"}
+            )
+            with results_lock:
+                results.append((session_id, status, payload))
+
+        workers = [
+            threading.Thread(target=post, args=(sid,), daemon=True)
+            for sid in ("s_a", "s_b")
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+            self.assertFalse(worker.is_alive())
+
+        self.assertEqual(len(results), 2)
+        for _sid, status, payload in results:
+            self.assertEqual(status, 200)
+            self.assertEqual(payload, {"ok": True, "pulses": 1, "usages": 0})
+        self._assert_calls(2)
+        self.assertIn("pulse --session s_a working", self._pulses())
+        self.assertIn("pulse --session s_b working", self._pulses())
+        self.assertTrue(self._servers[-1][1].is_alive(), "server thread must stay alive")
+
+    def test_loopback_allowlist_and_bind_refusal_opens_no_socket(self):
+        self.assertEqual(self.mod.MAX_BODY_BYTES, 65536)
+        self.assertEqual(set(self.mod.LOOPBACK_HOSTS), {"127.0.0.1", "localhost", "::1"})
+
+        made = []
+        real_cls = self.mod.ThreadingHTTPServer
+
+        def spy(*args, **kwargs):
+            made.append(args)
+            return real_cls(*args, **kwargs)
+
+        self.mod.ThreadingHTTPServer = spy
+        try:
+            for host in ("0.0.0.0", "192.168.1.7", "::", ""):
+                with self.subTest(host=host):
+                    with self.assertRaises(ValueError):
+                        self.mod.make_webhook_server(host, 0, self.board, self.state)
+                    self.assertEqual(made, [], "no server may be constructed for refused hosts")
+        finally:
+            self.mod.ThreadingHTTPServer = real_cls
+
+        for host in ("127.0.0.1", "localhost"):
+            with self.subTest(loopback_host=host):
+                server, port = self._serve(host)
+                self.assertEqual(server.server_address[0], "127.0.0.1")
+                self.assertIsInstance(port, int)
+                self.assertGreater(port, 0)
+
+        # `::1` passes the allowlist but the IPv4-only ThreadingHTTPServer cannot bind it.
+        try:
+            stray = self.mod.make_webhook_server("::1", 0, self.board, self.state)
+        except OSError:
+            stray = None
+        if stray is not None:
+            stray.server_close()
+            self.fail("IPv4-only ThreadingHTTPServer unexpectedly bound ::1")
+
+        pid_path = self.state / ".hook-adapter.pid"
+        for host in ("0.0.0.0", "::1"):
+            with self.subTest(cli_host=host):
+                r = subprocess.run(
+                    [sys.executable, str(HOOK_ADAPTER_BIN), "serve",
+                     "--board", str(self.board), "--host", host, "--port", "0"],
+                    capture_output=True, text=True, timeout=10,
+                    env=_clean_board_env(),
+                )
+                self.assertEqual(r.returncode, 2)
+                self.assertTrue(r.stderr.strip())
+                self.assertFalse(pid_path.exists())
+
+    def test_valid_events_map_to_pulse_and_usage_calls(self):
+        _server, port = self._serve()
+
+        status, payload = self._post_json(port, {"session_id": "s1", "activity": "working"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "pulses": 1, "usages": 0})
+
+        status, payload = self._post_json(
+            port, {"session_id": "s1", "usage": {"input_tokens": 500, "output_tokens": 60}}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload, {"ok": True, "pulses": 0, "usages": 1})
+
+        self.assertEqual(
+            self._calls(),
+            [
+                "pulse --session s1 working",
+                "usage --session s1 --in 500 --out 60 --cache 0 --reasoning 0",
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ def parse_session_transcript(path):
     records = {"total": 0, "recognized": 0}
 
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line_idx, raw_line in enumerate(fh):
                 line = raw_line.strip()
                 if not line:

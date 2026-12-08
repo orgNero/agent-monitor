@@ -97,7 +97,7 @@ class LiveUnitTest(unittest.TestCase):
         self.assertNotEqual(index_ns, 0)
 
     def test_scan_and_frames_never_leak_paths_or_secret_names(self):
-        safe = self._batch("ok")
+        self._batch("ok")
         self._batch(".hidden")
         self._batch("__pycache__")
         self._batch("sessions.json")

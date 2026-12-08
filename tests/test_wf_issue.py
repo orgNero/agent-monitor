@@ -185,7 +185,7 @@ class IssueNewTestCase(unittest.TestCase):
         self.assertNotIn("\nproject:", "\n" + fm + "\n")
         self.assertIn("\nbranch: main\n", "\n" + fm + "\n")
         text = path.read_text(encoding="utf-8")
-        self.assertIn(f"- **Project / Branch:** `repo` @ `main`", text)
+        self.assertIn("- **Project / Branch:** `repo` @ `main`", text)
 
     def test_legacy_floor_and_filename_fallback(self):
         self.write_profile(prefixes=("IDEA:0",))

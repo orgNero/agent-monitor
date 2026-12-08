@@ -1128,7 +1128,7 @@ def cmd_audit_diff(args) -> int:
     try:
         return run_audit(get_profile(), args.at, args.range, args.brief, args.json)
     except AuditError as exc:
-        raise WfError(str(exc), exc.code)
+        raise WfError(str(exc), exc.code) from exc
 
 
 def cmd_handoff(args) -> int:
@@ -1140,7 +1140,7 @@ def cmd_handoff(args) -> int:
     try:
         return run_handoff(get_profile(), args.batch, args.lane, args.json)
     except HandoffError as exc:
-        raise WfError(str(exc), exc.code)
+        raise WfError(str(exc), exc.code) from exc
 
 
 # ---------------------------------------------------------------------------

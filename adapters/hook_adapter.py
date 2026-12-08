@@ -17,12 +17,12 @@ Usage:
   hook_adapter.py stop   [--board PATH]
   hook_adapter.py status [--board PATH]
 """
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import pathlib
 import signal
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _ADAPTERS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _ADAPTERS_DIR not in sys.path:
@@ -167,7 +167,7 @@ def parse_payload_text(text):
                 continue
             obj = json.loads(line)
             if not isinstance(obj, dict):
-                raise ValueError("each JSON-lines entry must be a JSON object")
+                raise ValueError("each JSON-lines entry must be a JSON object") from None
             events.append(obj)
         return events
 
@@ -348,7 +348,7 @@ def cmd_ingest(args):
     if opts["file"]:
         src = pathlib.Path(opts["file"]).expanduser()
         try:
-            with open(src, "r", encoding="utf-8", errors="replace") as fh:
+            with open(src, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError as exc:
             _common.die(f"could not read {src}: {exc}", prog=PROG)

@@ -78,9 +78,9 @@ def load_project_json(path: str) -> tuple[dict, Path]:
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except OSError as exc:
-        raise SystemExit(f"Cannot read project profile at {p}: {exc}")
+        raise SystemExit(f"Cannot read project profile at {p}: {exc}") from exc
     except ValueError as exc:
-        raise SystemExit(f"Invalid project profile at {p}: {exc}")
+        raise SystemExit(f"Invalid project profile at {p}: {exc}") from exc
     if not isinstance(raw, dict):
         raise SystemExit(f"Invalid project profile at {p}: top level must be an object")
     root = _profile_get(raw, "issues.root")

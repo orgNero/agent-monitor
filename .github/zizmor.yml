@@ -1,0 +1,7 @@
+# Version-tag action refs are allowed for now; SHA pinning is tracked under
+# CI-IDEA-007 (Dependabot owns action updates).
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": ref-pin

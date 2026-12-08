@@ -4,16 +4,15 @@ import io
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
+from unittest import mock
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"

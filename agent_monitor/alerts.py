@@ -144,7 +144,7 @@ def _budget_records(now_ms):
                 since = int(at)
         batch = doc.get("batch") or bid
         kind = doc.get("kind") or "team"
-        for reason, limit, value in (
+        for _reason, limit, value in (
             ("tokens", budget, total_in_out),
             ("cost", budget_cost, cost if has_cost else None),
         ):

@@ -4,7 +4,6 @@ import io
 import json
 import os
 import pathlib
-import sqlite3
 import stat
 import subprocess
 import sys

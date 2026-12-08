@@ -33,6 +33,14 @@ Repository = "https://github.com/orgNero/agent-monitor"
 [project.scripts]
 agent-monitor = "agent_monitor.cli:main"
 
+[tool.ruff]
+target-version = "py39"
+extend-include = ["board"]   # extension-less Python CLI shim; verified parse-clean
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+ignore = ["E741", "E701", "E702"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["agent_monitor"]
 

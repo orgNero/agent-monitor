@@ -1415,5 +1415,372 @@ class AdapterJsonlDriftTest(_BoardFixtureMixin, unittest.TestCase):
             f"{self.drift.DRIFT_MISS_POLLS} polls", text)
 
 
+class AdapterDaemonLifecycleTest(_BoardFixtureMixin, unittest.TestCase):
+    """Real subprocess lifecycle coverage for the shared adapter daemon surface."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.common = _load_module("adapter_common_lifecycle", COMMON_BIN)
+        cls.claude = _load_module("claude_watcher_lifecycle", CLAUDE_WATCHER_BIN)
+        cls.codex = _load_module("codex_watcher_lifecycle", CODEX_WATCHER_BIN)
+        cls.antigravity = _load_module(
+            "antigravity_watcher_lifecycle", ANTIGRAVITY_WATCHER_BIN)
+        cls.hook = _load_module("hook_adapter_lifecycle", HOOK_ADAPTER_BIN)
+
+    def setUp(self):
+        self._setup_board()
+        self.empty_projects = self.ws / "empty_projects"
+        self.empty_projects.mkdir()
+
+    def tearDown(self):
+        self._teardown_board()
+
+    @staticmethod
+    def _wait_for(predicate, timeout=15.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if predicate():
+                    return True
+            except OSError:
+                pass
+            time.sleep(0.05)
+        return False
+
+    def _spawn(self, argv):
+        return subprocess.Popen(
+            [sys.executable, *[str(part) for part in argv]],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=_clean_board_env(), start_new_session=True,
+        )
+
+    def _reap(self, proc, pid_name):
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=15)
+        finally:
+            with contextlib.suppress(OSError):
+                (self.state / pid_name).unlink()
+
+    def _cli(self, bin_path, *args):
+        return subprocess.run(
+            [sys.executable, str(bin_path), *args],
+            capture_output=True, text=True, env=_clean_board_env(), check=True,
+        )
+
+    @staticmethod
+    def _http_status(port):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            return code
+        except OSError:
+            return None
+        return 200
+
+    def _pulse_texts(self, batch):
+        lane = self._lanes(batch)["A"]
+        return [
+            event.get("text", "")
+            for event in lane.get("history", [])
+            if event.get("kind") == "pulse"
+        ]
+
+    def test_stale_pid_status_stopped_and_stop_clears_without_signal(self):
+        pid_file = self.state / ".probe-watcher.pid"
+        pid_file.write_text(f"{os.getpid()}\n")
+        try:
+            self.assertFalse(
+                self.common.is_adapter_pid(os.getpid(), "probe_marker_xyz"))
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(
+                    self.state, ".probe-watcher.pid", "probe_marker_xyz")
+            self.assertEqual(out.getvalue().splitlines()[0], "stopped")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.stop_daemon(
+                    self.state, ".probe-watcher.pid", "probe_marker_xyz",
+                    "probe-watcher")
+            self.assertEqual(out.getvalue().strip(), "no probe-watcher running")
+            self.assertFalse(pid_file.exists())
+            os.kill(os.getpid(), 0)  # PID reuse must never signal the test runner
+        finally:
+            with contextlib.suppress(OSError):
+                pid_file.unlink()
+
+    def test_start_refuses_live_daemon_and_reclaims_stale_pid(self):
+        import signal
+
+        pid_file = self.state / self.claude.PID_NAME
+        pid_file.write_text(f"{os.getpid()}\n")
+        live_pid = None
+        stopped = None
+        try:
+            first = self._cli(
+                CLAUDE_WATCHER_BIN, "start", "--board", str(self.board),
+                "--projects", str(self.empty_projects), "--interval", "0.5")
+            self.assertTrue(
+                first.stdout.startswith("started claude-code-watcher (pid "),
+                first.stdout)
+            self.assertTrue(self._wait_for(pid_file.exists))
+            live_pid = int(pid_file.read_text().strip())
+            self.assertNotEqual(live_pid, os.getpid())
+
+            second = self._cli(
+                CLAUDE_WATCHER_BIN, "start", "--board", str(self.board),
+                "--projects", str(self.empty_projects), "--interval", "0.5")
+            self.assertIn(
+                f"claude-code-watcher already running (pid {live_pid})",
+                second.stdout)
+            self.assertEqual(int(pid_file.read_text().strip()), live_pid)
+        finally:
+            stopped = self._cli(
+                CLAUDE_WATCHER_BIN, "stop", "--board", str(self.board))
+            if live_pid is not None and not self._wait_for(
+                    lambda: not self.common.is_adapter_pid(
+                        live_pid, "claude_code_watcher"), timeout=10.0):
+                with contextlib.suppress(OSError):
+                    os.kill(live_pid, signal.SIGKILL)
+        self.assertIn("stopped claude-code-watcher", stopped.stdout)
+        self.assertFalse(pid_file.exists())
+
+    def test_run_daemon_sigterm_exits_zero_and_removes_pid_file(self):
+        import signal
+
+        pid_file = self.state / self.claude.PID_NAME
+        lastpoll = self.state / (self.claude.PID_NAME + ".lastpoll")
+        proc = self._spawn([
+            CLAUDE_WATCHER_BIN, "run", "--board", self.board,
+            "--projects", self.empty_projects, "--interval", "0.5",
+        ])
+        try:
+            self.assertTrue(self._wait_for(
+                lambda: pid_file.exists()
+                and pid_file.read_text().strip() == str(proc.pid)))
+            self.assertTrue(self._wait_for(lastpoll.exists))
+            os.kill(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=15), 0)
+            self.assertFalse(pid_file.exists())
+            self.assertTrue(lastpoll.exists())
+            self.assertFalse(
+                self.common.is_adapter_pid(proc.pid, "claude_code_watcher"))
+        finally:
+            self._reap(proc, self.claude.PID_NAME)
+
+    def test_sigkilled_daemon_leaves_stale_pid_then_status_and_stop_clear_it(self):
+        import signal
+
+        pid_file = self.state / self.claude.PID_NAME
+        lastpoll = self.state / (self.claude.PID_NAME + ".lastpoll")
+        proc = self._spawn([
+            CLAUDE_WATCHER_BIN, "run", "--board", self.board,
+            "--projects", self.empty_projects, "--interval", "0.5",
+        ])
+        try:
+            self.assertTrue(self._wait_for(
+                lambda: pid_file.exists()
+                and pid_file.read_text().strip() == str(proc.pid)))
+            self.assertTrue(self._wait_for(lastpoll.exists))
+            os.kill(proc.pid, signal.SIGKILL)
+            self.assertEqual(proc.wait(timeout=15), -signal.SIGKILL)
+            self.assertTrue(pid_file.exists())
+            self.assertEqual(pid_file.read_text().strip(), str(proc.pid))
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.status_daemon(
+                    self.state, self.claude.PID_NAME, "claude_code_watcher")
+            self.assertEqual(out.getvalue().splitlines()[0], "stopped")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.common.stop_daemon(
+                    self.state, self.claude.PID_NAME, "claude_code_watcher",
+                    "claude-code-watcher")
+            self.assertEqual(
+                out.getvalue().strip(), "no claude-code-watcher running")
+            self.assertFalse(pid_file.exists())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(proc.pid, 0)
+        finally:
+            self._reap(proc, self.claude.PID_NAME)
+
+    def test_hook_adapter_serve_pid_lifecycle_and_subcommand_matching(self):
+        import signal
+        import socket
+
+        sock = socket.socket()
+        try:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        finally:
+            sock.close()
+        pid_file = self.state / self.hook.PID_NAME
+        proc = self._spawn([
+            HOOK_ADAPTER_BIN, "serve", "--board", self.board, "--port", str(port),
+        ])
+        try:
+            self.assertTrue(self._wait_for(pid_file.exists))
+            self.assertTrue(
+                self._wait_for(lambda: self._http_status(port) == 405))
+            pid = int(pid_file.read_text().strip())
+            self.assertTrue(
+                self.common.is_adapter_pid(pid, "hook_adapter", "serve"))
+            self.assertFalse(
+                self.common.is_adapter_pid(pid, "hook_adapter", "run"))
+            os.kill(proc.pid, signal.SIGTERM)
+            self.assertEqual(proc.wait(timeout=15), 0)
+            self.assertFalse(pid_file.exists())
+        finally:
+            self._reap(proc, self.hook.PID_NAME)
+
+    def test_transcript_parsers_tolerate_truncated_and_non_utf8_tails(self):
+        cases = [
+            ("claude_code", self.claude.parse_session_transcript,
+             FIXTURES_DIR / "claude_code_transcript.jsonl"),
+            ("codex", self.codex.parse_rollout,
+             FIXTURES_DIR / "codex_rollout.jsonl"),
+            ("antigravity", self.antigravity.parse_transcript,
+             FIXTURES_DIR / "antigravity_transcript.jsonl"),
+        ]
+        junk = (b'{"type":"assistant","message":{"id":"trunc"\n'
+                b"\xff\xfe junk\n"
+                b'{"step_index":9')
+        malformed = b"\xff\xfe\x00 not json at all\n{broken\n"
+        scratch = self.ws / "parse_tolerance"
+        scratch.mkdir()
+        for name, parser, fixture in cases:
+            with self.subTest(adapter=name):
+                path = scratch / f"{name}.jsonl"
+                path.write_bytes(fixture.read_bytes())
+                clean = parser(path)
+                self.assertIsNotNone(clean)
+
+                path.write_bytes(fixture.read_bytes() + junk)
+                tail = parser(path)
+                self.assertEqual(
+                    {k: v for k, v in tail.items() if k != "updated_ms"},
+                    {k: v for k, v in clean.items() if k != "updated_ms"})
+
+                path.write_bytes(malformed)
+                broken = parser(path)
+                self.assertEqual(broken["activity"], "starting")
+                self.assertEqual(
+                    broken["records"], {"total": 0, "recognized": 0})
+                self.assertEqual(broken["usage"], (0, 0, 0, 0))
+                self.assertIsNone(broken["metrics"])
+
+    def test_poll_resume_dedupes_and_shrink_reparses_without_replay(self):
+        batch = "20261208-2143"
+        sid = "lead_lifecycle"
+        sid_env = {"AGENT_MONITOR_SESSION_ID": sid}
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=TEST-IDEA-004", sid_env=sid_env)
+        self._run_board("A=r", "--session", "A", sid, sid_env=sid_env)
+
+        projects = self.ws / "claude_projects"
+        projects.mkdir()
+        transcript = projects / f"{sid}.jsonl"
+        finished = json.dumps({
+            "type": "assistant",
+            "timestamp": "2026-12-08T22:00:01Z",
+            "message": {
+                "id": "msg_lifecycle",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "done"}],
+            },
+        }) + "\n"
+        transcript.write_text(finished)
+
+        def poll(cache, usage_cache, file_cache):
+            return self.claude.poll_once(
+                self.board, self.state, projects, cache, usage_cache, file_cache)
+
+        cache, usage_cache, file_cache = {}, {}, {}
+        self.assertEqual(poll(cache, usage_cache, file_cache), 1)
+        self.assertEqual(
+            self._lanes(batch)["A"]["activity"],
+            "finished turn (awaiting lead)")
+        self.assertEqual(
+            self._pulse_texts(batch).count("finished turn (awaiting lead)"), 1)
+
+        self.assertEqual(poll(cache, usage_cache, file_cache), 0)
+        self.assertEqual(len(self._pulse_texts(batch)), 1)
+
+        cache, usage_cache, file_cache = {}, {}, {}
+        # A restarted adapter re-sends, but the board collapses an identical pulse.
+        self.assertEqual(poll(cache, usage_cache, file_cache), 1)
+        self.assertEqual(len(self._pulse_texts(batch)), 1)
+        self.assertEqual(
+            self._lanes(batch)["A"]["activity"],
+            "finished turn (awaiting lead)")
+
+        transcript.write_text(finished)
+        st = transcript.stat()
+        os.utime(transcript, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        # New mtime, same activity, below the 30 s heartbeat: no replay.
+        self.assertEqual(poll(cache, usage_cache, file_cache), 0)
+
+        transcript.write_text(json.dumps({
+            "type": "user",
+            "timestamp": "2026-12-08T22:00:02Z",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "gone", "is_error": True,
+            }]},
+        }) + "\n")
+        self.assertEqual(poll(cache, usage_cache, file_cache), 1)
+        texts = self._pulse_texts(batch)
+        self.assertEqual(self._lanes(batch)["A"]["activity"], "tool error")
+        self.assertEqual(texts.count("tool error"), 1)
+        self.assertEqual(texts.count("finished turn (awaiting lead)"), 1)
+
+    def test_pulse_payload_stays_secret_free_end_to_end(self):
+        batch = "20261208-2143"
+        sid = "lead_secret"
+        sid_env = {"AGENT_MONITOR_SESSION_ID": sid}
+        self._run_board(
+            "init", "--batch", batch, "--repo", "app",
+            "--lanes", "A=TEST-IDEA-004", sid_env=sid_env)
+        self._run_board("A=r", "--session", "A", sid, sid_env=sid_env)
+
+        projects = self.ws / "claude_projects"
+        projects.mkdir()
+        (projects / f"{sid}.jsonl").write_text(json.dumps({
+            "type": "assistant",
+            "timestamp": "2026-12-08T22:10:00Z",
+            "message": {
+                "id": "msg_secret",
+                "content": [{
+                    "type": "tool_use", "id": "tu_secret", "name": "Bash",
+                    "input": {
+                        "command": "API_KEY=sk-live-DO-NOT-LEAK pytest -q tests/",
+                    },
+                }],
+            },
+        }) + "\n")
+
+        self.assertEqual(
+            self.claude.poll_once(self.board, self.state, projects, {}, {}, {}),
+            1)
+        lane = self._lanes(batch)["A"]
+        self.assertEqual(lane["activity"], "running tests")
+        self.assertLessEqual(len(lane["activity"]), 160)
+        self.assertNotIn(
+            "sk-live", (self.state / batch / "status.json").read_text())
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.common.status_daemon(
+                self.state, self.claude.PID_NAME, "claude_code_watcher")
+        self.assertNotIn("sk-live", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

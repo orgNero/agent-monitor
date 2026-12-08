@@ -432,5 +432,45 @@ class AuditDiffPromptLiteralsTest(unittest.TestCase):
             broken.to_tokens()
 
 
+class HandoffPromptLiteralsTest(unittest.TestCase):
+    """EX-IDEA-036: lanes assemble child prompts from ``wf handoff`` coordinates."""
+
+    FILES = (
+        "workflows/canonical/roles/lead.md",
+        "workflows/canonical/roles/shipper.md",
+    )
+
+    def test_prompts_bind_handoff_coordinates(self):
+        for rel in self.FILES:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                self.assertIn("{{WF_CMD}} handoff --batch", text)
+                self.assertIn("--lane", text)
+                window = self._bullet(text)
+                self.assertIn(
+                    "AGENTS.md",
+                    window,
+                    f"{rel} does not tell children to inspect AGENTS.md near handoff",
+                )
+
+    @staticmethod
+    def _bullet(text):
+        start = text.index("{{WF_CMD}} handoff --batch")
+        return text[max(0, start - 300) : start + 700]
+
+
+class HandoffPromptAcceptanceTest(unittest.TestCase):
+    """The block is coordinates only, never the brief."""
+
+    def test_bullets_say_coordinates_not_brief(self):
+        for rel in HandoffPromptLiteralsTest.FILES:
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            window = HandoffPromptLiteralsTest._bullet(text)
+            with self.subTest(rel=rel):
+                self.assertIn("coordinates", window)
+                self.assertNotIn("pytest", window.lower())
+                self.assertNotIn(".venv", window.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

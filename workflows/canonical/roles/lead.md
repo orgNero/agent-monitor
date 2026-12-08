@@ -70,6 +70,11 @@ as the PATH CLIs `register-locate` and `brief-check`, which `install.py` links i
 - Children run in the background. After launching all ready work for this turn,
   end your turn with one line of status. Do not sleep, poll, or duplicate child
   work.
+- **Handoff coordinates:** when a lane's brief is `READY` or `BRIEF: direct`,
+  assemble the implementer prompt from `{{WF_CMD}} handoff --batch <batch>
+  --lane <lane>` instead of retyping paths, SHAs, and gates; its `KEY: value`
+  lines are mechanical coordinates only — the child must still inspect primary
+  files, their callers, and the repo `AGENTS.md`, never treat the block as a brief.
 
 ## Status board — the only progress surface
 

@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run frontend unit tests
-        run: node --test tests/test_board_ui.mjs
+        run: node --test --experimental-test-coverage --test-coverage-include='ui/*.js' tests/test_board_ui.mjs tests/test_board_ui_dom.mjs
 
   package:
     strategy:

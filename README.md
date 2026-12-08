@@ -381,11 +381,13 @@ python3 ~/.config/opencode/wf worktree add <batch> <repo> <item> <pinned-sha> [-
 python3 ~/.config/opencode/wf worktree merge <batch> <repo> <target> team/<batch>/<source> [...]
 python3 ~/.config/opencode/wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
 python3 ~/.config/opencode/wf worktree prune <batch> [--repo <repo>] [--into <branch>] [--include-review]
+python3 ~/.config/opencode/wf closeout --batch <batch> [--dry-run]
 ```
 
 - `preflight` prints stable `KEY: value` facts plus appended `CLAIMS:` (`board check`) and `OPEN-ITEMS:` (`register_locate.py`) blocks. It never prints an all-clear line; a claim conflict is data (`CLAIMS-EXIT: 1`), not a preflight failure.
 - `gate` always prints the exact command, exit code, and raw stdout/stderr tails, then `COUNT: <n|unknown> MIN: <n>` and `RESULT: PASS|FAIL`. `0` tests always fail; an unparsed count fails unless `--allow-unknown-count` (or `allow_unknown_count: true`) downgrades it to `COUNT-WARN`. Set `count_regex` per repo when the test runner's summary does not match the built-ins.
 - `worktree add` derives its path only from `worktrees.root`, pins the resolved full SHA, links `link_env` files, and (with `--lane`) records the worktree on the board. `merge` aborts and lists conflicting paths on the first conflict; `merge-base` refuses a moved base or dirty tree and never stashes or forces; `prune` only removes merged, clean worktrees with `git worktree remove` + lowercase `git branch -d`, and keeps `team/<batch>/review` unless `--include-review`.
+- `closeout` applies one deterministic Phase 4 pass for a `team` batch: it patches `state`/`branch`/`fix_commit`/`updated` in each resolved item's note, enforces zero wikilinks when `issues.forbid_wikilinks` is set, archives merged lane briefs under `briefs.archive_dir`, and refreshes the board `--brief` pointer. It dispatches on `closeout.adapter` (`obsidian-frontmatter`/`register-sync` patch notes; `in-repo`/`none` archive and refresh pointers only, leaving the issue record manual, reported as `skipped`). Items are resolved only when every owning lane is `e`, every `AUD` lane is `d`, and each owning lane has a non-empty `closeout/<lane>.md`; otherwise a `HOLD:` line leaves the note untouched. `--dry-run` prints the same classification plus one `PLAN:` line per mutation and writes nothing. Exit codes: `0` clean (HOLDs are data), `1` hard error (missing/ambiguous note, wikilinks, archive collision, board failure), `2` usage/profile/status, non-team batch, or unsupported adapter.
 
 ### Workflow tests
 

@@ -20,6 +20,7 @@ STATIC_ASSETS = frozenset({
     "index.html",
     "brief.html",
     "ui/board.css",
+    "ui/board_help.js",
     "ui/board_logic.js",
     "ui/board_ui.js",
     "ui/brief.css",

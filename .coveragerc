@@ -1,0 +1,13 @@
+[run]
+branch = True
+parallel = True
+include =
+    */agent_monitor/*.py
+    */adapters/*.py
+    */workflows/*.py
+    */workflows/skills/*/scripts/*.py
+
+[report]
+fail_under = 78
+precision = 1
+show_missing = True

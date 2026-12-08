@@ -39,6 +39,47 @@ jobs:
       - name: Verify CLI entrypoint
         run: python3 -m agent_monitor check
 
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: ${{ github.workspace }}/.github/coverage
+      COVERAGE_PROCESS_START: ${{ github.workspace }}/.coveragerc
+      COVERAGE_FILE: ${{ github.workspace }}/.coverage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install coverage
+        run: python3 -m pip install "coverage>=7.4,<8"
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Run workflow skill tests
+        run: python3 -m unittest discover -s workflows/skills/feature-brief/tests -v
+      - name: Combine coverage data
+        if: always()
+        run: python3 -m coverage combine
+      - name: Report coverage
+        if: always()
+        run: python3 -m coverage report
+      - name: Write coverage XML
+        if: always()
+        run: python3 -m coverage xml -o coverage.xml
+      - name: Write coverage HTML
+        if: always()
+        run: python3 -m coverage html -d htmlcov
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage.xml
+            htmlcov/
+          retention-days: 7
+          if-no-files-found: warn
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 10

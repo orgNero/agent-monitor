@@ -137,3 +137,16 @@ tr.team-drawer td{padding:0;background:#0d0f14;border-bottom:1px solid #2a2f3a}
   table:has(> thead > tr > th:nth-child(10)) :is(th,td):nth-child(5){display:none}
 }
 /* No transitions/animations are introduced, so no prefers-reduced-motion block is needed. */
+
+/* ── EX-IDEA-025: monitor help section (collapsible footer, default collapsed) ── */
+.help-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.help-grid[hidden]{display:none}
+.help-sec h3{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6c7484;margin:0 0 4px}
+.help-sec dl{margin:0;font-size:12px}
+.help-term{color:#fff;font-weight:600}
+.help-desc{color:#9aa3b2;margin:0 0 6px}
+.help-links{margin:0;font-size:12px}
+.help-links a{color:#8fb7ff}
+.sec-title .sec-toggle{font:inherit;background:none;border:0;padding:0;color:inherit;text-transform:inherit;letter-spacing:inherit;text-align:left}
+.sec-title .sec-toggle:focus-visible{outline:1px solid #3a4356;outline-offset:2px}
+

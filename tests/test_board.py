@@ -328,9 +328,10 @@ class AgentMonitorTest(unittest.TestCase):
             self.assertIn("/ui/brief.css", body)
             self.assertIn("/ui/brief_ui.js", body)
 
-        # All 5 /ui/* assets are served with explicit CSS/JS Content-Type
+        # All 6 /ui/* assets are served with explicit CSS/JS Content-Type
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
             "ui/brief.css": "text/css",
@@ -343,6 +344,7 @@ class AgentMonitorTest(unittest.TestCase):
                 content = resp.read().decode("utf-8")
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
+                    self.assertIn("./board_help.js", content)
 
         # Unlisted /ui/ paths and non-allowlisted repo files return 404 (never expose CODE_DIR)
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
@@ -1649,6 +1651,7 @@ class AgentMonitorTest(unittest.TestCase):
 
         expected_ui = {
             "ui/board.css": "text/css",
+            "ui/board_help.js": "text/javascript",
             "ui/board_logic.js": "text/javascript",
             "ui/board_ui.js": "text/javascript",
             "ui/brief.css": "text/css",
@@ -1661,6 +1664,7 @@ class AgentMonitorTest(unittest.TestCase):
                 content = resp.read().decode("utf-8")
                 if rel == "ui/board_ui.js":
                     self.assertIn("Workspace monitor", content)
+                    self.assertIn("./board_help.js", content)
 
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
             with self.assertRaises(urllib.error.HTTPError) as ctx:

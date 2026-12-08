@@ -2995,5 +2995,351 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertEqual(r.stdout, "")
 
 
+    # ---- EX-IDEA-020: board compare ----
+
+    def _compare_fixture(self):
+        self.run_board(
+            "init", "--batch", "cmp-a", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-020; B=EX-IDEA-021",
+            sid="ses_cmp_a",
+        )
+        self.run_board(
+            "usage", "--batch", "cmp-a", "--lane", "A", "--model", "m",
+            "--in", "100", "--out", "50", "--cache", "50", sid="ses_cmp_a",
+        )
+        self.run_board("A=e:abc1234", sid="ses_cmp_a")
+        self.run_board("--done", sid="ses_cmp_a")
+        self.run_board(
+            "init", "--batch", "cmp-b", "--repo", "demo-repo",
+            "--base", "main@bbb222", "--lanes", "A=EX-IDEA-020",
+            "--allow-overlap", sid="ses_cmp_b",
+        )
+        self.run_board("A=r", sid="ses_cmp_b")
+
+    def test_compare_json_contract_and_shared(self):
+        self._compare_fixture()
+        data = json.loads(self.run_board("compare", "--json", "cmp-a", "cmp-b").stdout)
+        self.assertEqual(sorted(data),
+                         ["batches", "command", "now", "schema_version", "shared"])
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "compare")
+        self.assertIsInstance(data["now"], int)
+        a, b = data["batches"]["cmp-a"], data["batches"]["cmp-b"]
+        self.assertEqual(a["kind"], "team")
+        self.assertIs(a["done"], True)
+        self.assertEqual(a["states"], {"e": 1, "q": 1})
+        self.assertEqual((a["completed"], a["failed"]), (1, 0))
+        self.assertEqual(a["evidence"], {"A": "abc1234"})
+        self.assertEqual(a["base"], "main@aaa111")
+        self.assertEqual(b["states"], {"r": 1})
+        self.assertIs(b["live"], True)
+        self.assertEqual([lane["id"] for lane in b["lanes"]], ["A"])
+        self.assertEqual(b["lanes"][0]["flow"]["state"], "r")
+        self.assertEqual(data["shared"],
+                         {"repos": ["demo-repo"], "items": ["EX-IDEA-020"],
+                          "base_conflicts": [{"repo": "demo-repo",
+                                              "a": "main@aaa111", "b": "main@bbb222"}]})
+        # tokens are the same rollup the index/KPIs use (pricing.sum_usage)
+        from agent_monitor import pricing
+        doc = json.loads((self.state / "cmp-a" / "status.json").read_text())
+        expected = pricing.sum_usage(doc)
+        self.assertEqual({k: v for k, v in a["tokens"].items() if k != "cache_pct"}, expected)
+        self.assertEqual(a["tokens"]["cache_pct"], 33.3)
+
+    def test_compare_human_and_markdown(self):
+        self._compare_fixture()
+        text = self.run_board("compare", "cmp-a", "cmp-b").stdout
+        self.assertIn("cmp-a vs cmp-b", text)
+        self.assertIn("Metric", text)
+        self.assertIn("demo-repo*", text)
+        self.assertIn("shared (*): 1 repo(s), 1 item(s)", text)
+        self.assertIn("base differs: main@aaa111 != main@bbb222", text)
+        md = self.run_board("compare", "cmp-a", "cmp-b", "--md").stdout
+        self.assertTrue(md.startswith("| Metric | cmp-a | cmp-b |"), md)
+        self.assertIn("|---|---|---|", md)
+        self.assertIn("| states | e=1 q=1 | r=1 |", md)
+
+    def test_compare_is_read_only(self):
+        self._compare_fixture()
+        lock = self.state / ".lock"
+        if lock.exists():
+            lock.unlink()
+        before = self._gc_snapshot()
+        tracked = ["batches.json", "cmp-a/status.json", "cmp-b/status.json",
+                   "sessions.json", "current"]
+        mtimes = {rel: (self.state / rel).stat().st_mtime_ns
+                  for rel in tracked if (self.state / rel).exists()}
+        self.run_board("compare", "cmp-a", "cmp-b")
+        self.run_board("compare", "cmp-a", "cmp-b", "--md")
+        self.run_board("compare", "--json", "cmp-a", "cmp-b")
+        self.assertEqual(self._gc_snapshot(), before)
+        for rel, stamp in mtimes.items():
+            self.assertEqual((self.state / rel).stat().st_mtime_ns, stamp, rel)
+        self.assertFalse(lock.exists())
+
+    def test_compare_flag_errors(self):
+        self._compare_fixture()
+        index = self.state / "batches.json"
+        stamp = index.stat().st_mtime_ns
+        r = self.run_board("compare", "--json", "cmp-a", "nope", expect=2)
+        self.assertIn("unknown batch", r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(index.stat().st_mtime_ns, stamp)
+        r = self.run_board("compare", "cmp-a", "cmp-b", "--md", "--json", expect=2)
+        self.assertIn("mutually exclusive", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("compare", "cmp-a", "cmp-b", "--wat", expect=2)
+        self.assertIn("unknown compare flag", r.stderr)
+        r = self.run_board("compare", "cmp-a", expect=2)
+        self.assertIn("use compare", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("compare", "--json", expect=2)
+        self.assertIn("use compare", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
+    # ---- EX-IDEA-021: board stats ----
+
+    def _stats_fixture(self):
+        self.run_board(
+            "init", "--batch", "stat-a", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-020; B=EX-IDEA-021",
+            sid="ses_stat_a",
+        )
+        self.run_board("usage", "--batch", "stat-a", "--lane", "A",
+                       "--in", "10", "--out", "5", sid="ses_stat_a")
+        self.run_board("A=r", "--session", "A", "ses_stat_a", sid="ses_stat_a")
+        self.run_board("pulse", "--batch", "stat-a", "--lane", "A", "step",
+                       sid="ses_stat_a")
+        self.run_board("A=d", sid="ses_stat_a")
+        self.run_board("--done", sid="ses_stat_a")
+
+    def test_stats_json_contract(self):
+        self._stats_fixture()
+        r = self.run_board("stats", "--json")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)
+        data = json.loads(lines[0])
+        self.assertEqual(lines[0], json.dumps(data, sort_keys=True))
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["command"], "stats")
+        for key in ("now", "since", "until", "since_arg", "until_arg", "window_ms",
+                    "batch_filter", "counts", "states", "elapsed_so_far",
+                    "throughput", "stuck", "batches"):
+            self.assertIn(key, data)
+        self.assertEqual(data["since_arg"], "all")
+        self.assertEqual(data["batch_filter"], "")
+        self.assertEqual(data["counts"]["batches"], 1)
+        self.assertEqual(data["counts"]["lanes"], 2)
+        self.assertEqual(data["states"]["r"]["count"], 1)
+        self.assertEqual(data["throughput"]["completed"], 1)
+        self.assertEqual(data["stuck"]["threshold_ms"], 900_000)
+        self.assertEqual([row["batch"] for row in data["batches"]], ["stat-a"])
+        self.assertEqual(data["elapsed_so_far"]["stat-a/B"]["state"], "q")
+        self.assertNotIn("stat-a/A", data["elapsed_so_far"])
+
+    def test_stats_human_sections(self):
+        self._stats_fixture()
+        out = self.run_board("stats").stdout
+        self.assertTrue(out.startswith("# Cycle-Time Analytics "), out)
+        for section in ("## Per-state (closed intervals)", "## Throughput",
+                        "## Stuck (>= 15m)", "## Elapsed so far (unfinished)"):
+            self.assertIn(section, out)
+        self.assertIn("implementing", out)
+
+    def test_stats_since_excludes_older_intervals(self):
+        self.run_board(
+            "init", "--batch", "stat-old", "--repo", "demo-repo",
+            "--base", "main@aaa111", "--lanes", "A=EX-IDEA-020", sid="ses_old",
+        )
+        sp = self.state / "stat-old" / "status.json"
+        doc = json.loads(sp.read_text())
+        now = int(time.time() * 1000)
+        doc["ts"] = now - 7200000
+        doc["lanes"][0]["state"] = "d"
+        doc["lanes"][0]["at"] = now - 1000
+        doc["lanes"][0]["history"] = [
+            {"at": now - 7200000, "kind": "init", "state": "q"},
+            {"at": now - 7100000, "kind": "transition", "state": "r"},
+            {"at": now - 7000000, "kind": "transition", "state": "d"},
+        ]
+        sp.write_text(json.dumps(doc))
+        wide = json.loads(self.run_board("stats", "--json", "--since", "3h").stdout)
+        narrow = json.loads(self.run_board("stats", "--json", "--since", "1h").stdout)
+        self.assertEqual(wide["states"]["r"]["count"], 1)
+        self.assertNotIn("r", narrow["states"])
+        self.assertEqual(narrow["counts"]["closed_intervals"], 0)
+
+    def test_stats_empty_window_exits_zero(self):
+        r = self.run_board("stats", "--since", "1h")
+        self.assertIn("_No completed state intervals in this window._", r.stdout)
+        data = json.loads(self.run_board("stats", "--json", "--since", "1h").stdout)
+        self.assertEqual(data["states"], {})
+        self.assertEqual(data["counts"]["batches"], 0)
+        self.assertEqual(data["throughput"]["completed"], 0)
+
+    def test_stats_is_read_only(self):
+        self._stats_fixture()
+        lock = self.state / ".lock"
+        if lock.exists():
+            lock.unlink()
+        before = self._gc_snapshot()
+        tracked = ["batches.json", "stat-a/status.json", "sessions.json", "current"]
+        mtimes = {rel: (self.state / rel).stat().st_mtime_ns
+                  for rel in tracked if (self.state / rel).exists()}
+        self.run_board("stats")
+        self.run_board("stats", "--json")
+        self.run_board("stats", "--since", "1h")
+        self.assertEqual(self._gc_snapshot(), before)
+        for rel, stamp in mtimes.items():
+            self.assertEqual((self.state / rel).stat().st_mtime_ns, stamp, rel)
+        self.assertFalse(lock.exists())
+
+    def test_stats_flag_errors(self):
+        r = self.run_board("stats", "--since", "24x", expect=2)
+        self.assertIn("needs a duration", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("stats", "--since", "1h", "--until", "2020-01-01", expect=2)
+        self.assertIn("--until must be after --since", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("stats", "--nope", expect=2)
+        self.assertIn("unknown stats flag", r.stderr)
+        self.assertEqual(r.stdout, "")
+        r = self.run_board("--batch", "nope", "stats", expect=2)
+        self.assertIn("unknown batch", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
+class AnalyticsTest(unittest.TestCase):
+    """Pure helper tests for the shared analytics module (EX-IDEA-020/021)."""
+
+    T0 = 1_700_000_000_000
+
+    def _history(self, pulse_row):
+        t0 = self.T0
+        return [
+            {"at": t0, "kind": "init", "state": "q"},
+            {"at": t0 + 60000, "kind": "transition", "from": "q", "state": "b"},
+            {"at": t0 + 120000, "kind": "transition", "from": "b", "state": "r"},
+            pulse_row,
+            {"at": t0 + 420000, "kind": "transition", "from": "r", "state": "v"},
+            {"at": t0 + 480000, "kind": "transition", "from": "v", "state": "d"},
+        ]
+
+    def test_state_intervals_collapse_pulses(self):
+        from agent_monitor import analytics
+        t0 = self.T0
+        for pulse in ({"at": t0 + 180000, "kind": "pulse", "state": "r", "text": "step"},
+                      {"at": t0 + 180000, "type": "pulse", "actor": "impl", "state": "r"}):
+            intervals = analytics.state_intervals(self._history(pulse), t0 + 600000)
+            r = [iv for iv in intervals if iv["state"] == "r"]
+            self.assertEqual(len(r), 1)
+            self.assertEqual(r[0]["ms"], 300000)
+            self.assertTrue(r[0]["closed"])
+            self.assertFalse(any(iv["state"] == "d" for iv in intervals))
+
+    def test_state_intervals_duration_priority(self):
+        from agent_monitor import analytics
+        t0 = self.T0
+        history = [
+            {"at": t0, "kind": "init", "state": "q", "duration_ms": 5000},
+            {"at": t0 + 60000, "kind": "transition", "state": "b"},
+            {"at": t0 + 120000, "kind": "transition", "state": "r"},
+        ]
+        by_state = {iv["state"]: iv["ms"]
+                    for iv in analytics.state_intervals(history, t0 + 600000)}
+        self.assertEqual(by_state["q"], 5000)   # a.duration_ms fallback
+        self.assertEqual(by_state["b"], 60000)  # derived from the following gap
+        explicit = [
+            {"at": t0, "kind": "init", "state": "q"},
+            {"at": t0 + 60000, "kind": "transition", "state": "b"},
+            {"at": t0 + 120000, "kind": "transition", "state": "r", "duration_ms": 999},
+        ]
+        by_state = {iv["state"]: iv["ms"]
+                    for iv in analytics.state_intervals(explicit, t0 + 600000)}
+        self.assertEqual(by_state["b"], 999)  # next-row duration_ms wins
+
+    def test_summarize_contract(self):
+        from agent_monitor import analytics
+        t0 = self.T0
+        lane_one = self._history({"at": t0 + 180000, "kind": "pulse", "state": "r"})
+        lane_two = [
+            {"at": t0, "kind": "init", "state": "q"},
+            {"at": t0 + 30000, "kind": "transition", "state": "r"},
+            {"at": t0 + 45000, "kind": "pulse", "state": "r"},
+            {"at": t0 + 90000, "kind": "transition", "state": "x"},
+        ]
+        intervals = (analytics.state_intervals(lane_one, t0 + 600000)
+                     + analytics.state_intervals(lane_two, t0 + 600000))
+        states = analytics.summarize(intervals)
+        row = states["r"]
+        self.assertEqual(row["count"], 2)
+        self.assertEqual(row["total_ms"], 360000)
+        self.assertEqual(row["mean_ms"], 180000)
+        self.assertEqual(row["median_ms"], 60000)
+        self.assertEqual(row["p90_ms"], 300000)
+        self.assertNotIn("x", states)
+
+    def test_percentile_and_formats(self):
+        from agent_monitor import analytics
+        self.assertIsNone(analytics.percentile([], 90))
+        self.assertEqual(analytics.percentile([7], 50), 7)
+        self.assertEqual(analytics.percentile([7], 90), 7)
+        self.assertEqual(analytics.summarize([]), {})
+        self.assertEqual(analytics.fmt_duration(None), "—")
+        self.assertEqual(analytics.fmt_duration(True), "—")
+        self.assertEqual(analytics.fmt_duration(45000), "45s")
+        self.assertEqual(analytics.fmt_duration(12 * 60000), "12m")
+        self.assertEqual(analytics.fmt_duration(65 * 60000), "1h05m")
+
+    def test_parse_when(self):
+        from agent_monitor import analytics
+        now = self.T0
+        self.assertIsNone(analytics.parse_when("all", "--since", now))
+        self.assertEqual(analytics.parse_when("90m", "--since", now), now - 5400000)
+        self.assertEqual(analytics.parse_when("2w", "--since", now), now - 1209600000)
+        iso = analytics.parse_when("2026-12-08", "--since", now)
+        self.assertEqual(iso, int(time.mktime((2026, 12, 8, 0, 0, 0, 0, 0, -1)) * 1000))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(SystemExit):
+                analytics.parse_when("bogus", "--since", now)
+        self.assertIn("--since needs a duration", err.getvalue())
+
+    def test_unfinished_lane_reported_separately(self):
+        from agent_monitor import analytics, stats
+        t0 = self.T0
+        lane = {"id": "A", "state": "r", "at": t0 + 120000,
+                "history": [{"at": t0, "kind": "init", "state": "q"},
+                            {"at": t0 + 120000, "kind": "transition", "state": "r"}]}
+        flow = analytics.lane_flow(lane, t0 + 600000)
+        self.assertEqual(flow["elapsed_ms"], 480000)
+        row, _intervals, elapsed, _done, _failed = stats._batch_stats(
+            "b", {"batch": "b", "ts": t0, "lanes": [lane]},
+            t0 + 600000, t0, t0 + 600000, 900000)
+        self.assertEqual(elapsed["b/A"]["elapsed_ms"], 480000)
+        self.assertEqual(elapsed["b/A"]["state"], "r")
+        self.assertNotIn("r", row["states"])
+        self.assertEqual(row["states"]["q"]["count"], 1)
+        self.assertEqual(row["stuck"]["open"], 0)
+
+    def test_stats_model_is_deterministic(self):
+        from agent_monitor import stats
+        t0 = self.T0
+        doc = {"batch": "b", "kind": "team", "ts": t0, "lanes": [
+            {"id": "A", "state": "d", "at": t0 + 120000,
+             "history": [{"at": t0, "kind": "init", "state": "q"},
+                         {"at": t0 + 60000, "kind": "transition", "state": "r"},
+                         {"at": t0 + 120000, "kind": "transition", "state": "d"}]},
+        ]}
+        pairs = [("b", doc)]
+        first = stats._model(pairs, t0 + 600000, t0, t0 + 600000, "all", "", "")
+        second = stats._model(pairs, t0 + 600000, t0, t0 + 600000, "all", "", "")
+        first.pop("now")
+        second.pop("now")
+        self.assertEqual(first, second)
+        self.assertEqual(first["throughput"]["completed"], 1)
+        self.assertNotIn("d", first["states"])
+
+
 if __name__ == "__main__":
     unittest.main()

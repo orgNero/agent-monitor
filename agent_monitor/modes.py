@@ -14,7 +14,7 @@ _JSON = False
 _DRY = False
 _PLANNED = []
 
-_READ = frozenset({"show", "check", "digest"})
+_READ = frozenset({"show", "check", "digest", "compare", "stats"})
 _MUTATIONS = frozenset({
     "init", "register", "agent start", "agent update", "agent done", "agent fail",
     "retry", "pulse", "usage", "use", "index", "gc", "update",
@@ -24,6 +24,7 @@ _UNCHANGED = frozenset({
 })
 _COMMANDS = _READ | _UNCHANGED | frozenset({
     "init", "register", "agent", "retry", "pulse", "usage", "use", "index", "gc",
+    "compare", "stats",
 })
 
 

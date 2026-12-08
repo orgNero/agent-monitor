@@ -8,7 +8,7 @@ Usage:
     wf worktree add <batch> <repo> <item> <pinned-sha> [--lane L] [--no-link-env]
     wf worktree merge <batch> <repo> <target> <source...> [--message TEXT]
                      [--no-abort|--leave-conflicts]
-    wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha>
+    wf worktree merge-base <batch> <repo> <base-branch> <pinned-sha> [--source BRANCH]
     wf worktree prune <batch> [--repo R] [--into BRANCH] [--include-review]
     wf closeout --batch <batch> [--dry-run]
     wf audit-diff --at <worktree> [--range <base>..HEAD] [--brief <path>] [--json]
@@ -932,9 +932,17 @@ def cmd_worktree_merge(args: argparse.Namespace) -> int:
 def cmd_worktree_merge_base(args: argparse.Namespace) -> int:
     _check_component("batch", args.batch)
     _check_component("repo", args.repo)
+    if args.source is not None and (
+        not args.source.strip() or args.source == args.base_branch
+    ):
+        die("refusing merge-base: --source must name a branch other than the base", 1)
 
     profile = get_profile()
     repo_path = resolve_repo(profile, args.repo)
+
+    source = args.source or f"team/{args.batch}/review"
+    source_ref = f"refs/heads/{source}"
+    source_key = "source" if args.source else "review"
 
     current = git(repo_path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     dirty_raw = git(repo_path, "status", "--porcelain").stdout
@@ -942,8 +950,7 @@ def cmd_worktree_merge_base(args: argparse.Namespace) -> int:
     head_full = git(repo_path, "rev-parse", "HEAD").stdout.strip()
     expected_proc = git(repo_path, "rev-parse", "--verify", f"{args.pinned_sha}^{{commit}}")
     expected = expected_proc.stdout.strip()
-    review_ref = f"refs/heads/team/{args.batch}/review"
-    has_review = _git_ok(repo_path, "rev-parse", "--verify", "--quiet", review_ref)
+    has_source = _git_ok(repo_path, "rev-parse", "--verify", "--quiet", source_ref)
 
     problems = []
     if current != args.base_branch:
@@ -952,22 +959,23 @@ def cmd_worktree_merge_base(args: argparse.Namespace) -> int:
         problems.append("dirty")
     if not expected or head_full != expected:
         problems.append("head")
-    if not has_review:
-        problems.append("review")
+    if not has_source:
+        problems.append(source_key)
     if problems:
         print(f"BRANCH: {current}")
         print(f"DIRTY: {len(dirty)}")
         print(f"HEAD: {head_full}")
         print(f"EXPECTED: {expected or '(unresolved)'}")
-        if not has_review:
-            print(f"REVIEW: missing {review_ref}")
+        if not has_source:
+            label = "SOURCE" if args.source else "REVIEW"
+            print(f"{label}: missing {source_ref}")
         die(
             "refusing merge-base: " + ", ".join(problems) + " mismatch",
             1,
         )
 
     old = _short_head(repo_path)
-    merged = git(repo_path, "merge", "--no-edit", f"team/{args.batch}/review")
+    merged = git(repo_path, "merge", "--no-edit", source_ref)
     if merged.returncode != 0:
         sys.stdout.write(merged.stdout)
         sys.stderr.write(merged.stderr)
@@ -980,7 +988,7 @@ def cmd_worktree_merge_base(args: argparse.Namespace) -> int:
         return 1
     new = _short_head(repo_path)
     print(f"BASE: {args.base_branch} {old} -> {new}")
-    print(f"MERGED: team/{args.batch}/review")
+    print(f"MERGED: {source}")
     return 0
 
 
@@ -1202,11 +1210,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     merge.set_defaults(func=cmd_worktree_merge)
 
-    base = wt_sub.add_parser("merge-base", help="Merge the review branch into a verified base.")
+    base = wt_sub.add_parser(
+        "merge-base", help="Merge the review or a single-item branch into a verified base."
+    )
     base.add_argument("batch")
     base.add_argument("repo")
     base.add_argument("base_branch")
     base.add_argument("pinned_sha")
+    base.add_argument(
+        "--source", help="Branch to merge (default: team/<batch>/review)."
+    )
     base.set_defaults(func=cmd_worktree_merge_base)
 
     prune = wt_sub.add_parser("prune", help="Remove merged worktrees and branches.")

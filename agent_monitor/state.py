@@ -7,7 +7,8 @@ import re
 import sys
 import time
 
-from . import modes, pricing
+from . import events, lane_meta, modes, pricing
+from .states import LABELS, STATES, STATE_USAGE, TERMINAL_STATES, resolve
 
 CODE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -15,7 +16,6 @@ STALE_MS = 12 * 3600 * 1000
 THRESHOLDS = {"stale_ms": STALE_MS, "heartbeat_warn_ms": 5 * 60 * 1000, "stuck_ms": 15 * 60 * 1000}  # emitted in batches.json for UI/watcher consumption
 INDEX_REFRESH_MS = 20_000  # periodic index/alerts refresh window; BOARD_INDEX_REFRESH_MS overrides
 MAX_PULSE_HISTORY = 25
-TERMINAL_STATES = frozenset({"d", "e", "x"})
 DEFAULT_ITEM_RE = r"\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b"
 SESSION_ENV_VARS = (
     "AGENT_MONITOR_SESSION_ID",
@@ -25,21 +25,7 @@ SESSION_ENV_VARS = (
     "ANTIGRAVITY_CONVERSATION_ID",
 )
 KINDS = {"team": "team", "ship": "ship", "agent": "agent", "solo": "agent", "loose": "agent"}
-STATES = {
-    "q": "q", "queued": "q",
-    "b": "b", "briefing": "b",
-    "w": "w", "ready": "w", "brief-ready": "w", "waiting": "w",
-    "r": "r", "running": "r", "impl": "r", "implementing": "r",
-    "v": "v", "revising": "v", "rev": "v",
-    "d": "d", "done": "d",
-    "x": "x", "failed": "x", "fail": "x",
-    "e": "e", "merged": "e",
-}
-LABELS = {
-    "q": "queued", "b": "briefing", "w": "brief-ready", "r": "implementing",
-    "v": "revising", "d": "done", "x": "failed", "e": "merged",
-}
-TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note")
+TRACKED_FIELDS = ("state", "repo", "items", "brief", "branch", "worktree", "session", "evidence", "note", "priority", "estimate", "tags", "owner", "merge_status")  # lane_meta.META_FIELDS
 BLOCKED_ROOT_NAMES = frozenset({
     "board", "sessions.json", "port", "pid", "current", "briefs-root", "archive", "__pycache__",
 })
@@ -240,6 +226,7 @@ def rebuild_index():
             row["budget"] = doc["budget"]
         if isinstance(doc.get("budget_cost"), (int, float)) and not isinstance(doc["budget_cost"], bool):
             row["budget_cost"] = doc["budget_cost"]
+        row.update(lane_meta.row_meta(lanes))
         rows.append(row)
     payload = {
         "ts": now_ms,
@@ -423,13 +410,14 @@ def sync_legacy_repo_fields(d):
         d["repo"] = ", ".join(repos.keys())
         d["base"] = ""
 
-def _new_lane(lid, items, now, ts_str, state="q"):
-    return {
+def _new_lane(lid, items, now, ts_str, state="q", actor="lead"):
+    lane = {
         "id": lid, "repo": "", "items": items, "state": state,
         "brief": "", "branch": "", "worktree": "", "session": "",
-        "evidence": "", "note": "", "at": now,
-        "history": [{"at": now, "t": ts_str, "kind": "init", "state": state}],
+        "evidence": "", "note": "", "at": now, "history": [],
     }
+    events.append_event(lane, now, ts_str, type="init", actor=actor, kind="init")
+    return lane
 
 def _next_batch_id(prefix):
     base = f"{prefix}-{time.strftime('%Y%m%d-%H%M')}"
@@ -465,14 +453,19 @@ def _check_and_warn_overlaps(batch, item_ids, repo_names, allow_overlap=False):
         else:
             die(f"{msg}; exclude overlapping items or pass --allow-overlap")
 
+def coerce_state(raw):
+    """Resolve a state alias, dying with the canonical usage string when unknown."""
+    st = resolve(raw)
+    if st is None:
+        die(f"unknown state {raw!r}; use {STATE_USAGE}")
+    return st
+
 def apply_update(d, token):
     m = re.match(r"^([A-Z][A-Za-z0-9_.-]*)=([a-zA-Z-]+)(?::([^:]*))?(?::([^:]*))?$", token)
     if not m:
         die(f"bad lane update {token!r}; want ID=state[:evidence[:branch]]")
     lid, st, evidence, branch = m.groups()
-    st = STATES.get(st.lower())
-    if st is None:
-        die(f"unknown state {m.group(2)!r}; use q b w r v d x e")
+    st = coerce_state(st)
     lane = lane_or_die(d, lid)
     lane["state"] = st
     if evidence is not None and evidence != "":

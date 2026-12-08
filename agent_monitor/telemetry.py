@@ -1,7 +1,7 @@
 """Telemetry primitives: session-locked pulse heartbeats and token usage recording."""
 import time
 
-from . import modes, state
+from . import events, modes, state
 
 
 def _parse_nonneg_int(flag, val):
@@ -82,10 +82,8 @@ def _check_budget(d, lane_id, now, ts_str):
             text = f"budget {level}: {pct}% of {limit} tokens"
         else:
             text = f"budget {level}: {pct}% of {limit:g} cost"
-        lane.setdefault("history", []).append({
-            "at": now, "t": ts_str, "kind": "budget",
-            "state": lane["state"], "text": text,
-        })
+        events.append_event(lane, now, ts_str, type="budget", kind="budget",
+                            actor=lane.get("session") or "lead", text=text)
 
 
 def budget_fields(opts, doc):
@@ -215,15 +213,13 @@ def cmd_pulse(a):
 
     hist = lane.setdefault("history", [])
     if hist and hist[-1].get("kind") == "pulse" and hist[-1].get("text") == text:
-        hist[-1]["at"] = now
-        hist[-1]["t"] = ts_str
-    else:
-        hist.append({"at": now, "t": ts_str, "kind": "pulse", "state": lane["state"], "text": text})
-        # Cap stored pulse entries per lane while preserving all non-pulse events
-        pulse_indices = [idx for idx, ev in enumerate(hist) if ev.get("kind") == "pulse"]
-        if len(pulse_indices) > state.MAX_PULSE_HISTORY:
-            drop = set(pulse_indices[:-state.MAX_PULSE_HISTORY])
-            lane["history"] = [ev for idx, ev in enumerate(hist) if idx not in drop]
+        hist.pop()
+    events.append_event(lane, now, ts_str, type="pulse", kind="pulse", actor=sid, text=text)
+    # Cap stored pulse entries per lane while preserving all non-pulse events
+    pulse_indices = [idx for idx, ev in enumerate(hist) if ev.get("kind") == "pulse"]
+    if len(pulse_indices) > state.MAX_PULSE_HISTORY:
+        drop = set(pulse_indices[:-state.MAX_PULSE_HISTORY])
+        lane["history"] = [ev for idx, ev in enumerate(hist) if idx not in drop]
 
     if tok or model_opt:
         _record_usage(

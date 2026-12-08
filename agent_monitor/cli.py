@@ -33,6 +33,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board --decision "text" --lane D             # durable decision log
   board --standing "text"                      # batch-wide constraint / note
   board --note C "blocker text"                # note / gate fact on a lane
+  board --priority A p1 --tags A "ui,cli" --owner A alice  # optional lane metadata
   board --state INT=d --note INT "4/5 merged"
   board --done                                 # mark the batch/run complete
   board show [--md] [--json]                   # compact summary / markdown table / JSON
@@ -49,7 +50,7 @@ import os
 import sys
 import time
 
-from . import check, commands, digest, doctor, health, modes, profile, retry, server, show, state, telemetry, verify
+from . import check, commands, digest, doctor, events, health, lane_meta, modes, profile, retry, server, show, state, telemetry, verify
 
 
 def main(argv=None):
@@ -201,6 +202,18 @@ def main(argv=None):
                 changed = True
                 i += 3
                 continue
+            if key.replace("-", "_") in lane_meta.META_FIELDS:
+                if i + 2 >= len(argv):
+                    state.die(f"--{key} needs <lane> <value>")
+                lid = argv[i + 1]
+                lane = state.lane_or_die(d, lid)
+                try:
+                    lane_meta.apply(lane, {key.replace("-", "_"): argv[i + 2]})
+                except ValueError as e:
+                    state.die(str(e))
+                touched.append(lid)
+                i += 3
+                continue
             if key in ("decision", "standing", "note", "brief", "evidence", "branch",
                        "worktree", "session", "state", "items", "repo"):
                 if key in ("decision", "standing"):
@@ -230,10 +243,7 @@ def main(argv=None):
                 val = argv[i + 2]
                 lane = state.lane_or_die(d, lid)
                 if key == "state":
-                    st = state.STATES.get(val.lower())
-                    if st is None:
-                        state.die(f"unknown state {val!r}; use q b w r v d x e")
-                    lane["state"] = st
+                    lane["state"] = state.coerce_state(val)
                 elif key == "worktree" and val:
                     lane[key] = profile._normalize_worktree(val)
                 else:
@@ -268,18 +278,15 @@ def main(argv=None):
                 if k != "state" and lane.get(k, "") != prev.get(k, "")
             }
             if state_changed or diff:
-                ev = {"at": now, "t": ts_str, "state": new_state}
+                extra = {"changes": diff} if diff else {}
                 if state_changed and prev_state:
-                    ev["from"] = prev_state
-                if diff:
-                    ev["changes"] = diff
-                lane.setdefault("history", []).append(ev)
+                    extra["from"] = prev_state
+                events.append_event(lane, now, ts_str, type="transition",
+                                    actor=state.session_id() or "lead", **extra)
     for lid, text in lane_decisions:
         lane = state.lane_or_die(d, lid)
-        lane.setdefault("history", []).append({
-            "at": now, "t": ts_str, "kind": "decision",
-            "state": lane["state"], "text": text,
-        })
+        events.append_event(lane, now, ts_str, type="decision", kind="decision",
+                            actor=state.session_id() or "lead", text=text)
     state.save(p, d)
     modes.finish(
         "update",

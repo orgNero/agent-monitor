@@ -11,7 +11,7 @@ import pathlib
 import subprocess
 import time
 
-from . import commands, profile, state
+from . import commands, events, profile, state
 
 VERIFY_USAGE = "<batch> [--lane L]"
 VERIFY_RESULTS = ("ok", "moved", "unknown")
@@ -49,9 +49,7 @@ def _record(lane, result, branch, pinned, base_tip, head, reason, now, ts_str):
         "branch": branch, "pinned": pinned, "base_tip": base_tip,
         "head": head, "reason": reason,
     }
-    lane.setdefault("history", []).append(
-        {"at": now, "t": ts_str, "kind": "verify", "result": result}
-    )
+    events.append_event(lane, now, ts_str, type="verify", kind="verify", result=result)
     line = (
         f"VERIFY: {lane['id']} {result} base {branch or '?'} "
         f"tip {base_tip or '?'} pinned {pinned or '?'}"

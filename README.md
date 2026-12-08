@@ -15,7 +15,8 @@ Lightweight, zero-dependency workspace monitor and status board for AI agent run
 
 - **Workspace Monitor (`http://127.0.0.1:<port>/`):** live overview of all active, stale (`>12h`), and completed runs across `/team`, `/ship`, and loose `agent` sessions, with kind filter pills, per-stage KPIs, shared-repo warnings, and item-conflict alerts.
 - **Single-Run Board (`http://127.0.0.1:<port>/?batch=<id>`):** dedicated view for one batch/run with clickable brief and worktree links, copyable session IDs, decisions, and standing notes.
-- **Per-Lane Event History:** clicking any lane row (in either view) expands an inline chronological timeline showing state transitions, step durations, past session IDs (preserving both `brief-writer` and `implementer` sessions), notes, and lane-scoped decisions.
+- **Per-Lane Event History:** clicking any lane row (in either view) expands an inline chronological timeline showing state transitions, step durations, past session IDs (preserving both `brief-writer` and `implementer` sessions), notes, and lane-scoped decisions; events store their own `type`, `actor` (session or `lead`) and `duration_ms`.
+- **Optional Lane Metadata (`--priority p0-p3`, `--estimate`, `--tags "a,b"`, `--owner`, `--merge-status pending|verified|merged`):** planning/ownership fields settable at `init` (batch-wide defaults), `register`/`agent start`, `agent update`, or the free-form lane set (`board --priority A p1`); rendered as drawer chips, recorded in history, and rolled up per batch in `batches.json` (display-only — canonical state and the merge queue are unchanged).
 - **Cross-Agent Isolation Guardrails:** prevents concurrent leads, `/ship` runs, loose agents, and subagents from hijacking each other's boards, items, or base checkouts.
 - **Hardened Read-Only HTTP Server:** binds only to `127.0.0.1`, blocks dotfiles (`.git`, `.env`, etc.), secret filename patterns, `sessions.json`, and out-of-tree symlinks (`403 Forbidden`).
 - **Garbage Collection (`board gc [--older-than DAYS] [--dry-run]`):** archives done batches older than `DAYS` (default 7) by gzipping their `status.json` into `.team-status/archive/` and removing the batch dir; live, stale-open, and session-bound batches are never touched.
@@ -241,7 +242,7 @@ In your single-item shipper/worker prompt:
 .team-status/board A=w --brief A prompts/<ID>.md
 .team-status/board A=r --session A <impl-session-id>
 .team-status/board A=d:<short-sha>
-.team-status/board --add AUD "diff review" AUD=r --session AUD <rev-session-id>
+.team-status/board --add AUD "diff review" AUD=a --session AUD <rev-session-id>
 .team-status/board AUD=d
 .team-status/board --brief A prompts/_archive/<ID>.md --done
 ```
@@ -271,7 +272,7 @@ For ad-hoc sessions (default `build` agent, debugging sessions, standalone scrip
 
 ### 5. Optional Child Heartbeats (`board pulse`)
 
-Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagents can never mark themselves done prematurely or hijack another lane. For mid-run visibility, a subagent — or a zero-token harness hook (e.g. Claude Code `PostToolUse` or an OpenCode plugin) — can emit a session-locked heartbeat:
+Canonical lane states (`q/b/w/r/a/v/d/x/e`) stay strictly parent-owned so subagents can never mark themselves done prematurely or hijack another lane. For mid-run visibility, a subagent — or a zero-token harness hook (e.g. Claude Code `PostToolUse` or an OpenCode plugin) — can emit a session-locked heartbeat:
 
 ```bash
 # Auto-discovers batch + lane by caller session ID env var
@@ -494,7 +495,8 @@ lanes and has no dependency model: nothing auto-advances when another lane reach
 | `b` | `briefing` | Brief authoring in flight |
 | `w` | `brief-ready` | Brief `READY` (or `BRIEF: direct`), waiting for an implementer slot |
 | `r` | `implementing` | Implementation / active agent work in flight |
-| `v` | `revising` | Revision / follow-up pass |
+| `a` | `reviewing` | Diff/code audit in flight (`AUD` lanes); non-terminal |
+| `v` | `revising` | Repair pass after an approved `NEEDS-FIX`; an `AUD` lane returns to `a` for re-audit |
 | `d` | `done` | Implementation committed (or meta lane `INT`/`AUD`/`M-*`/`SYNC` complete) — never used for finished briefs |
 | `x` | `failed` | Blocked or failed |
 | `e` | `merged` | Merged into pair-merge or review branch |

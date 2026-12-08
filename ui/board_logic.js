@@ -3,13 +3,14 @@ export const LBL = {
   b: 'briefing',
   w: 'brief-ready',
   r: 'implementing',
+  a: 'reviewing',
   v: 'revising',
   d: 'done',
   x: 'failed',
   e: 'merged',
 };
 
-export const STATE_ORDER = ['b', 'w', 'r', 'v', 'q', 'x', 'd', 'e'];
+export const STATE_ORDER = ['b', 'w', 'r', 'a', 'v', 'q', 'x', 'd', 'e'];
 export let STALE_MS = 12 * 3600 * 1000;
 export let STUCK_LANE_MS = 15 * 60 * 1000;
 export let HEARTBEAT_WARN_SEC = 300;
@@ -291,7 +292,7 @@ export function partitionBatches(rawBatches, detailMap, now = Date.now()) {
 export function deriveMonitorSummary(activeBatches) {
   const repoOwners = new Map();
   const itemOwners = new Map();
-  const totals = { b: 0, w: 0, r: 0, v: 0, q: 0, d: 0, x: 0, e: 0 };
+  const totals = { b: 0, w: 0, r: 0, a: 0, v: 0, q: 0, d: 0, x: 0, e: 0 };
   const kindCounts = { team: 0, ship: 0, agent: 0 };
   const list = activeBatches || [];
   const activeTok = aggregateActiveTokens(list);
@@ -539,6 +540,22 @@ export function stateCell(l, s) {
     `<span class="age" data-at="${esc(at)}" data-quiet="${quiet ? 1 : 0}"></span>` + actHtml;
 }
 
+export function metaCell(l) {
+  if (!l) return '<span class="dim">—</span>';
+  const chips = [];
+  if (l.priority) {
+    const pri = String(l.priority);
+    const known = new Set(['p0', 'p1', 'p2', 'p3']).has(pri);
+    chips.push(`<span class="chip${known ? ' ' + pri : ''}">${esc(pri)}</span>`);
+  }
+  if (l.estimate) chips.push(`<span class="chip">${esc(l.estimate)}</span>`);
+  const tags = Array.isArray(l.tags) ? l.tags : (l.tags ? String(l.tags).split(',') : []);
+  tags.filter(t => t).forEach(t => chips.push(`<span class="chip">#${esc(t)}</span>`));
+  if (l.owner) chips.push(`<span class="chip">@${esc(l.owner)}</span>`);
+  if (l.merge_status) chips.push(`<span class="chip ms">${esc(l.merge_status)}</span>`);
+  return chips.length ? `<div class="chips">${chips.join('')}</div>` : '<span class="dim">—</span>';
+}
+
 export function briefCell(l) {
   if (!l || !l.brief) return '—';
   if (l.brief === 'direct') return '<span class="dim">direct</span>';
@@ -620,20 +637,23 @@ export function historyRow(l, s) {
   if (hist.length) {
     let prevAt = 0;
     const items = hist.map((ev, idx) => {
-      const dur = idx > 0 && ev.at && prevAt ? fmtDur(ev.at - prevAt) : '';
+      const dur = ev.duration_ms != null
+        ? fmtDur(ev.duration_ms)
+        : (idx > 0 && ev.at && prevAt ? fmtDur(ev.at - prevAt) : '');
       if (ev.at) prevAt = ev.at;
       const t = ev.t || (ev.at ? new Date(ev.at).toTimeString().slice(0, 8) : '—');
+      const type = ev.type || ev.kind || (ev.from ? 'transition' : '');
       let main = '';
-      if (ev.kind === 'init') {
+      if (type === 'init') {
         main = `${badge(ev.state || 'q')} <span class="dim">lane created</span>`;
-      } else if (ev.kind === 'decision') {
+      } else if (type === 'decision') {
         main = `<span class="b s-dec">decision</span> <span>${esc(ev.text || '')}</span>`;
-      } else if (ev.kind === 'pulse') {
+      } else if (type === 'pulse') {
         main = `<span class="b s-pulse">pulse</span> <span class="dim">${esc(ev.text || '')}</span>`;
-      } else if (ev.kind === 'verify') {
+      } else if (type === 'verify') {
         main = `<span class="b s-pulse">verify</span> <span class="dim">base ${esc(ev.result || '?')}</span>` +
           (ev.reason ? ` <span class="dim">${esc(ev.reason)}</span>` : '');
-      } else if (ev.from) {
+      } else if (type === 'transition' && ev.from) {
         main = `${badge(ev.from)} <span class="dim">→</span> ${badge(ev.state)}`;
       } else {
         main = `${badge(ev.state)} <span class="dim">updated</span>`;
@@ -643,6 +663,7 @@ export function historyRow(l, s) {
         : '';
       return `<li class="hist-item"><span class="hist-t">${esc(t)}</span>` +
         `<span class="hist-dur">${esc(dur)}</span>${main}` +
+        (ev.actor ? `<span class="dim">· ${esc(ev.actor)}</span>` : '') +
         (ch ? `<span class="hist-changes">${ch}</span>` : '') + `</li>`;
     }).join('');
     body = `<div class="hist-hdr">Event history (${hist.length})</div><ul class="hist-list">${items}</ul>`;
@@ -654,7 +675,7 @@ export function historyRow(l, s) {
       (items ? `<ul class="hist-list">${items}</ul>` : '') +
       `<div class="dim" style="font-size:12px${items ? ';margin-top:6px' : ''}">No event history recorded for this lane (legacy batch).</div>`;
   }
-  return `<tr class="hist-row" data-hist="${esc(l.id)}"><td colspan="10"><div class="hist-box">${body}</div></td></tr>`;
+  return `<tr class="hist-row" data-hist="${esc(l.id)}"><td colspan="11"><div class="hist-box">${body}</div></td></tr>`;
 }
 
 export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
@@ -674,8 +695,9 @@ export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
 <td class="note">${esc(l.note || '')}</td>
 <td>${tokensCell(ltok)}</td>
 <td>${sessionCell(l)}</td>
+<td class="meta">${metaCell(l)}</td>
 </tr>` + (isOpen ? historyRow(l, s) : '');
-  }).join('') || '<tr><td colspan="10" class="dim">no lanes</td></tr>';
+  }).join('') || '<tr><td colspan="11" class="dim">no lanes</td></tr>';
 }
 
 export function laneSummaryCell(b) {

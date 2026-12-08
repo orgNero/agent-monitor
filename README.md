@@ -66,9 +66,12 @@ Static UI assets (`index.html`, `brief.html`, `ui/*`) are served automatically f
 | Variable | Purpose | Default |
 |---|---|---|
 | `AGENT_MONITOR_DIR` / `BOARD_DIR` | Runtime state directory | Symlink parent / `<workspace>/.team-status` |
+| `AGENT_MONITOR_PORTS` | Board server port search set: a single port (`9000`), comma-separated list (`9000,9100`), or inclusive range (`9000-9010`); also bounds `serve`/`monitor` `--port N` | `8765-8775` |
 | `AGENT_MONITOR_BRIEFS` / `BOARD_BRIEFS` | Briefs directory linked as `briefs/` | `project.json` `briefs.dir`, then `<ROOT>/briefs-root` file, if present |
 | `AGENT_MONITOR_WORKTREES` / `BOARD_WORKTREES` | Worktrees root linked as `worktrees/` | `<ROOT>/../.worktrees` |
 | `AGENT_MONITOR_SESSION_ID` | Harness-agnostic session ownership key (also auto-reads `OPENCODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID`) | *(unbound shell)* |
+| `AGENT_MONITOR_WATCHER` | Harness watcher auto-started by `serve`/`monitor` (`opencode`, `claude-code`, `codex`, `antigravity`, `none`) | Serving session env, then first existing default store |
+| `AGENT_MONITOR_NO_WATCHER` | Disable watcher auto-start (`1`/`true`/`yes`/`on`; same as `--no-watcher`) | *(unset)* |
 | `AGENT_MONITOR_ITEM_REGEX` | Custom regex for extracting claimed item IDs | `\b([A-Z]{2,}(?:-[A-Z0-9]+)*)-(\d+)((?:\s*,\s*\d+)*)\b` |
 | `BOARD_BATCH` | Explicit batch override (same as `--batch`) | *(unset)* |
 
@@ -94,7 +97,10 @@ agent-monitor monitor
 
 ```bash
 mkdir -p <workspace>/.team-status
-ln -sfn /path/to/agent-monitor/board      <workspace>/.team-status/board
+# Required for direct invocation; `board init` / `board serve` also auto-link it
+ln -sfn /path/to/agent-monitor/board <workspace>/.team-status/board
+
+# Optional: static assets are served from the package, so these links are not required
 ln -sfn /path/to/agent-monitor/index.html <workspace>/.team-status/index.html
 ln -sfn /path/to/agent-monitor/brief.html <workspace>/.team-status/brief.html
 
@@ -104,6 +110,8 @@ echo "/path/to/prompts" > <workspace>/.team-status/briefs-root
 # Start (or reuse) the server and print the Workspace Monitor URL
 <workspace>/.team-status/board monitor
 ```
+
+The server searches `8765-8775` by default; set `AGENT_MONITOR_PORTS` (single port, comma list, or inclusive range) to change the search set, and optionally select one port within it with `board monitor --port 9005` / `board serve --port 9005`.
 
 ### Project profile (`project.json`)
 
@@ -245,6 +253,16 @@ Canonical lane states (`q/b/w/r/v/d/x/e`) stay strictly parent-owned so subagent
 #### Zero-Token Harness Adapters (`adapters/`)
 
 All adapters are stdlib-only, consume **zero agent tokens**, require zero prompt changes, open source logs/DBs strictly read-only, never emit file contents or credentials, and delegate session-lock and lane-ownership enforcement to `board pulse` / `board usage` (sharing `adapters/_common.py`):
+
+`board serve` / `board monitor` auto-start one poll watcher for the served workspace (harness selected by `AGENT_MONITOR_WATCHER`, then the serving process's session env, then the first existing default store). Opt out with `--no-watcher` or `AGENT_MONITOR_NO_WATCHER=1`. Auto-started watchers exit after 900 s with no live batch, `--until-empty` uses 120 s, a standalone `run` never idles out, and an explicit `--idle-exit-after SEC` wins. Every `start`/`run` accepts repeated `--board PATH` flags to poll several workspaces from one process; a missing entry is skipped with a warning. `status` names each workspace and its live batches, targets, and last effective poll:
+
+```text
+$ adapters/opencode_watcher.py status --board <workspace>/.team-status/board
+running (pid 4242)
+board: <workspace>
+live: 2 batches · targets: 5 sessions
+last poll: 4s ago · last effective: 4s ago
+```
 
 - **OpenCode (`adapters/opencode_watcher.py`)** — read-only SQLite watcher for `~/.local/share/opencode/opencode.db`:
   ```bash

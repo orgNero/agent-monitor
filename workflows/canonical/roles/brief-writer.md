@@ -26,6 +26,10 @@ autonomous, so you cannot ask the operator questions directly.
      readonly repo. When `$INVARIANTS_DOC` is set, load that document and fold
      its non-negotiables into the brief's `Do Not Change (Invariants)` section,
      citing the doc as the source.
+   - **Scaffold notes with `wf issue new`:** outside `/team` deferred runs,
+     create a new note with
+     `wf issue new --kind <bug|drift|idea> --title "<topic>" [--repo <name>] [--body-file <path>|--body-stdin]`;
+     never hand-assemble YAML frontmatter or mint the ID yourself.
    - **Keep briefs compact (no trim loops):** use `resources/mini-brief-template.md`
      (`≤ 2 KB`) for deterministic single-repo items (`≤ 4` target files, no
      design fork); keep full briefs `≤ 12 KB` (`+ 4 KB` per extra `## Slice N`

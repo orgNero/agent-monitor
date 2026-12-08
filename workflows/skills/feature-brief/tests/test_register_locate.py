@@ -235,9 +235,8 @@ class RegisterLocateTest(unittest.TestCase):
                 rc = cmd_lookup(Profile(root), "BUG-001", None)
             self.assertEqual(rc, 0)
             lines = out.getvalue().splitlines()
-            self.assertTrue(lines[0].startswith("Vault root:"), lines[0])
-            self.assertTrue(lines[1].startswith("Briefs dir:"), lines[1])
-            self.assertNotIn("example", out.getvalue().lower())
+            self.assertEqual(lines[0], f"Vault root:      {root}")
+            self.assertEqual(lines[1], f"Briefs dir:      {root / 'prompts'}")
 
     def test_legacy_archives_opt_in(self):
         with tempfile.TemporaryDirectory() as td:

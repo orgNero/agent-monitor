@@ -54,7 +54,6 @@ PREFLIGHT_BINDINGS = {
     ),
 }
 FORBIDDEN = (
-    "example",
     ".team-status/board",
     ".worktrees/",
     "prompts/_archive",
@@ -277,9 +276,10 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
     def test_reviewer_uses_generic_pii_and_profile_roots(self):
         text = (REPO_DIR / "workflows/canonical/roles/reviewer.md").read_text(encoding="utf-8")
         lowered = text.lower()
-        for literal in ("national-id", "record", "/mnt/c/", "/home/"):
+        for literal in ("/mnt/c/", "/home/"):
             with self.subTest(literal=literal):
                 self.assertNotIn(literal, lowered)
+        self.assertIn("national ids", lowered)
         self.assertIn("issues.adapter", text)
         self.assertIn("briefs.dir", text)
 

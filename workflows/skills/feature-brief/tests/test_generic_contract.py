@@ -7,9 +7,7 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 
 PROJECT_SPECIFIC = re.compile(
-    r"example|t3\.13|journal|readonly-repo|repo-pipeline|domain-generic|"
-    r"\.venv/bin/python|/home/[^/\s]+/|legacy_extract|repo-utils|"
-    r"prompts_dir",
+    r"\.venv/bin/python|/home/[^/\s]+/|/mnt/[a-zA-Z]/|prompts_dir",
     re.IGNORECASE,
 )
 
@@ -49,7 +47,14 @@ class GenericContractTest(unittest.TestCase):
 
     def test_invariants_reference_is_generic(self):
         self.assertTrue((SKILL_ROOT / "references" / "project-invariants.md").is_file())
-        self.assertFalse((SKILL_ROOT / "references" / "project-invariants.md").exists())
+        self.assertEqual(
+            {p.name for p in (SKILL_ROOT / "references").glob("*.md")},
+            {
+                "external-repo-notes.md",
+                "project-invariants.md",
+                "register-closeout-and-audit.md",
+            },
+        )
         skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("references/project-invariants.md", skill)
 

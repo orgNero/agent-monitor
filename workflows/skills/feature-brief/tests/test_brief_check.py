@@ -16,7 +16,7 @@ VALID_FULL = """\
 created: 2026-12-03 11:00
 updated: 2026-12-03 11:00
 ---
-You are fixing BUG-200 in `repo-engine`.
+You are fixing BUG-200 in `repo-a`.
 
 ## Relevant Files & Paths
 
@@ -37,7 +37,7 @@ updated: 2026-12-03 11:00
 ---
 # EX-IDEA-099 — cross-repo test
 
-## Slice 1 — `repo-engine` @ `main` (`abc1234`)
+## Slice 1 — `repo-a` @ `main` (`abc1234`)
 
 ### Target Files to Modify
 - `src/engine.py` — `fn():L1-L20`
@@ -45,7 +45,7 @@ updated: 2026-12-03 11:00
 ### Test Files to Run & Extend
 - `tests/test_engine.py`
 
-## Slice 2 — `repo-utils` @ `main` (`def5678`)
+## Slice 2 — `repo-b` @ `main` (`def5678`)
 
 ### Target Files to Modify
 - `tools/apply.py` — `run():L40-L60`

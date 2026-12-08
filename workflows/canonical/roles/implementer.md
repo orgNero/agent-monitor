@@ -77,11 +77,10 @@ are whatever the repo declares.
    with `--no-verify`.
 5. Perform the brief's `Issue Note Update` close-out at the path named in the
    prompt/brief — `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` for
-   `nested` or `<issues_root>/{bugs,ideas}/<ID> — <topic>.md` for `flat`; the
-   example vault path is an example only. Set `state: resolved`, `branch:`,
-   `fix_commit:`, `updated:`,
+   `nested` or `<issues_root>/{bugs,ideas}/<ID> — <topic>.md` for `flat`.
+   Set `state: resolved`, `branch:`, `fix_commit:`, `updated:`,
    zero `[[...]]` wikilinks; never move or delete issue notes, never edit
-   frozen legacy registers or `journal/`. Do **not** delete or move the brief
+   frozen legacy registers or archives. Do **not** delete or move the brief
    file — `shipper` / `register-sync` archives it to the profile's
    `archive_dir` only after `reviewer` returns `VERDICT: PASS`.
    - If your prompt says `REGISTER CLOSE-OUT: deferred to the lead`, do not edit

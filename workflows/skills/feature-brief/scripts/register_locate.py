@@ -532,7 +532,7 @@ def _split_slice(token: str) -> tuple[str, str | None]:
     """Split a lane token ``ID@repo`` into ``(ID, REPO)``; plain ``ID`` -> ``(ID, None)``.
 
     A repo-slice suffix lets one cross-repo item occupy one lane per repo
-    (e.g. ``F1=EX-IDEA-025@repo-engine; F2=EX-IDEA-025@repo-utils``).
+    (e.g. ``F1=EX-IDEA-025@repo-a; F2=EX-IDEA-025@repo-b``).
     """
     if "@" not in token:
         return token, None

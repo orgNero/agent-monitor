@@ -38,12 +38,12 @@ class CheckPartitionTest(unittest.TestCase):
     def test_repo_slices_cover_one_item(self):
         rc, cap = self.run_partition(
             "BUG-195, EX-IDEA-025",
-            "A=BUG-195; F1=EX-IDEA-025@repo-engine; F2=EX-IDEA-025@repo-utils",
+            "A=BUG-195; F1=EX-IDEA-025@repo-a; F2=EX-IDEA-025@repo-b",
         )
         self.assertEqual(rc, 0, cap.out)
         self.assertIn("2 requested = 2 assigned", cap.out)
         self.assertIn(
-            "REPO_SLICED: EX-IDEA-025 (F1@repo-engine + F2@repo-utils)",
+            "REPO_SLICED: EX-IDEA-025 (F1@repo-a + F2@repo-b)",
             cap.out,
         )
 
@@ -60,7 +60,7 @@ class CheckPartitionTest(unittest.TestCase):
         self.assertIn("DUPLICATE_ITEMS", cap.out)
 
     def test_single_slice_tag_is_ok(self):
-        rc, _ = self.run_partition("BUG-7", "A=BUG-7@repo-models")
+        rc, _ = self.run_partition("BUG-7", "A=BUG-7@repo-a")
         self.assertEqual(rc, 0)
 
     def test_slice_assigned_and_deferred_overlaps(self):

@@ -126,6 +126,42 @@ class PromptReadBudgetMarkersTest(unittest.TestCase):
                 )
 
 
+class PromptEconomyAndDirectMarkersTest(unittest.TestCase):
+    """Stable markers for EX-IDEA-038 auto-direct triage and EX-IDEA-043 budget."""
+
+    MARKERS = {
+        "workflows/skills/feature-brief/SKILL.md": (
+            "Stage 1 (intake, read-only)",
+            "Stage 2 (post-forensics)",
+            "STATUS: DIRECT",
+        ),
+        "workflows/canonical/roles/brief-writer.md": (
+            "STATUS: DIRECT",
+            "stop-and-escalate",
+            "grep -n",
+        ),
+        "workflows/canonical/roles/lead.md": ("auto-direct:", "(suggest direct:"),
+        "workflows/canonical/roles/shipper.md": ("auto-direct:",),
+    }
+
+    def test_markers(self):
+        for rel, markers in self.MARKERS.items():
+            text = (REPO_DIR / rel).read_text(encoding="utf-8")
+            with self.subTest(rel=rel):
+                for marker in markers:
+                    self.assertIn(
+                        marker,
+                        text,
+                        f"{rel} is missing triage marker {marker!r}",
+                    )
+
+    def test_brief_writer_step_budget(self):
+        meta, _body = parse_frontmatter(
+            REPO_DIR / "workflows/canonical/roles/brief-writer.md"
+        )
+        self.assertLessEqual(int(meta["max_steps"]), 40)
+
+
 ALL_PROMPTS = PROMPTS + (
     "workflows/canonical/roles/brief-writer.md",
     "workflows/canonical/roles/implementer.md",

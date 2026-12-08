@@ -78,13 +78,39 @@ Before drafting a line of the brief, investigate artifacts, code, git state, and
    - **Export-ready rule (when project policy requires it):** When the project's issue-note policy is export-ready, every `<issues_root>/<repo>/{bugs,ideas}/<ID> — <topic>.md` note (or the `flat` equivalent) must obey the **zero-wikilink rule** (strictly no `[[...]]` inside the note) per [references/external-repo-notes.md](./references/external-repo-notes.md).
 
 ### Scope Triage Gate (Before Phase 2/3)
-Skip brief synthesis and ask before proceeding if **all** of these hold (for an editable repo—never a project-declared read-only repo):
-- **Single editable repo:** `≤ 2` target files, no cross-repo dependency or cross-repo schema/prompt sync declared by the project.
-- **Deterministic:** No architectural trade-off requiring Phase 2 disambiguation.
-- **Smaller than a brief:** Estimated code + test diff (`< ~40` lines) is smaller than writing and re-reading a brief.
 
-Ask concisely (unless the user already asked to queue/batch briefs):
+Two guarantees hold at every stage: forensics are **never** skipped (read the raw
+artifacts first), and the issue note is a **hypothesis**, not an input.
+
+**Stage 1 (intake, read-only):** never route from a title or note alone. A lane
+the operator or lead tagged `direct` still gets its note read and its
+`path:symbol():L1-L2` anchors verified read-only before handoff.
+
+**Stage 2 (post-forensics):** only after forensics confirm the diagnosis, emit
+`STATUS: DIRECT` (the `brief-writer` return contract) when **all** of these hold
+for an editable repo—never a project-declared read-only repo:
+- **Single editable repo:** no cross-repo dependency.
+- **Smaller than a brief:** `≤ 2` target files and a `< ~40` line combined
+  code + test diff.
+- **No sync surface:** no cross-repo schema or prompt-sync change.
+- **Deterministic:** zero behavioral/contract/threshold/public-API ambiguity — a
+  typo, a missing flag pass-through, or one obvious mechanical fix.
+- **Forensics match:** the raw evidence confirms the note's diagnosis (a note
+  contradicted by code is not direct).
+- **Existing coverage:** an existing test module already covers the subsystem.
+
+Small but risky — a shared invariant, a security/guardrail check, any design
+fork, or a note contradicted by code — is **never** DIRECT: return
+`STATUS: QUESTION`, or write a mini-brief
+(`resources/mini-brief-template.md`, `≤ 2 KB`) so the rationale is archived
+alongside the briefs.
+
+When a human is present, keep the standalone ask (unless they already asked to
+queue/batch briefs):
 > *"This looks like a small, single-repo change (~X lines in `<file>`). Writing a brief will likely cost more tokens/time than doing it now—should I **implement it directly in this session** (and update the issue note) or **still write `<briefs_dir>/<ID>.md`**?"*
+
+Inside `/team`, the autonomous `brief-writer` auto-emits `STATUS: DIRECT`
+instead of pausing; the lead consumes it without asking the operator.
 
 ---
 

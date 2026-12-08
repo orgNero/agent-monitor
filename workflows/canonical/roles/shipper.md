@@ -30,7 +30,7 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    `$BOARD register --kind ship --repo <repo> --base "<branch>@<sha>" --items "<ID>"`
    and `$BOARD serve` (plain — never `--restart`), printing the board URL once.
 3. **Update milestones** (one short command per transition, no chat spam):
-   - Brief written: `$BOARD A=w --brief A <BRIEFS_DIR>/<ID>.md` (or `--brief A direct` on Scope Triage).
+   - Brief written: `$BOARD A=w --brief A <BRIEFS_DIR>/<ID>.md` (or `--brief A direct` on operator/auto-direct).
    - Implementer launched: `$BOARD A=r --session A <impl-session-id>`.
    - Implementer done/blocked: `$BOARD A=d:<sha>` (or `A=x --note A "<blocker>"`).
    - Reviewer launched/done: `$BOARD --add AUD "diff review" AUD=r --session AUD <rev-session-id>` → `AUD=d` (or `AUD=x --note AUD "<blocker>"`).
@@ -55,12 +55,14 @@ SCOPE MISMATCH — stop and ask if the target repo is neither the workspace root
    and the pre-handoff checklist passes, continue to Phase 2 instead of ending.
 3. Ask the operator only genuine design-fork questions with labelled options,
    using {{ASK_FORKS}}. Never ask for facts you can research yourself.
-4. Your only writes in this phase are briefs and issue/idea notes. If
-   the change is small enough to trip the skill's Scope Triage Gate, ask the
-   operator whether to skip the brief and implement directly. If yes, proceed to
-   Phase 2 with `BRIEF: direct` and an explicit inline spec (`SCOPE`,
-   `TARGET-FILES`, `EVIDENCE`, and operator choice) — still never edit source
-   code yourself.
+4. Your only writes in this phase are briefs and issue/idea notes. Apply the
+   skill's Scope Triage Gate Stage 2 after forensics complete: when every
+   criterion holds and there is no design fork, shared invariant, guardrail, or
+   note contradicted by code, skip the brief and proceed to Phase 2 with
+   `BRIEF: direct` plus the inline `SCOPE`, `TARGET-FILES`, `EVIDENCE`, and
+   behavioral delta, recording `--brief A direct --note A "auto-direct: <scope>"`
+   — still never edit source code yourself. Any fork, shared invariant,
+   guardrail, or contradicted note goes to {{ASK_FORKS}} or a mini-brief instead.
 5. Do not echo the brief body in chat. When the brief is on disk, report its
    absolute path plus 3–6 lines of operator orientation.
 

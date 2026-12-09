@@ -687,6 +687,17 @@ class AgentMonitorTest(unittest.TestCase):
         r = self.run_board("gc", "--session", "ses_nope", expect=2)
         self.assertIn("is not bound to any batch", r.stderr)
 
+    def test_gc_session_survives_unhashable_binding(self):
+        self._gc_fixture()
+        sess_path = self.state / "sessions.json"
+        sess_path.write_text(json.dumps({"ses_bad": ["nope"]}))
+        before = sess_path.read_bytes()
+        r = self.run_board("gc", "--session", "ses_bad", expect=2)
+        self.assertTrue(r.stderr.startswith("board: "), r.stderr)
+        self.assertIn("is not bound to any batch", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(sess_path.read_bytes(), before)
+
     def test_gc_session_ignores_older_than_validation(self):
         self._gc_fixture()
         r = self.run_board("gc", "--session", "ses_owner", "--older-than", "0", "--dry-run", expect=0)

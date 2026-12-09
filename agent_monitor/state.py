@@ -104,7 +104,9 @@ def bindings():
     # `sessions.json` is a flat session-id -> batch map, not a status doc: corruption -> {}.
     try: doc = json.loads(SESS.read_text())
     except (OSError, ValueError, RecursionError): return {}
-    return doc if isinstance(doc, dict) else {}
+    if not isinstance(doc, dict): return {}
+    # A hand-edited value may not be a string: drop it so no consumer sees an unhashable key.
+    return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, str)}
 
 def extract_item_ids(text):
     ids = set()

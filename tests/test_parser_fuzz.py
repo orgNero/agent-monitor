@@ -187,12 +187,20 @@ class _StateIsolation(unittest.TestCase):
                     self.assertNotIn("Traceback", text)
 
     def test_bindings_degrades_to_a_mapping(self):
-        for name, payload in (("list", b"[]"), ("truncated", b"{"), ("deep", CORPUS["deep_list"])):
+        for name, payload in (
+            ("list", b"[]"),
+            ("truncated", b"{"),
+            ("deep", CORPUS["deep_list"]),
+            ("mixed", b'{"sid": ["x"], "ok": "b1"}'),
+        ):
             with self.subTest(case=name):
                 state.SESS.write_bytes(payload)
                 doc = state.bindings()
                 self.assertIsInstance(doc, dict)
                 self.assertIsNone(doc.get("sid"))
+                if name == "mixed":
+                    self.assertEqual(doc, {"ok": "b1"})  # list dropped, string pair kept
+                    state.rebuild_index()  # never raises on a corrupt value
 
     def test_refresh_index_if_stale_rewrites_a_corrupt_index(self):
         for name in ("deep_list", "malformed"):

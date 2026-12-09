@@ -105,7 +105,7 @@ jobs:
           set -o pipefail
           node --test --experimental-test-coverage \
             --test-coverage-include='ui/*.js' \
-            tests/test_board_ui.mjs 2>&1 | tee "$RUNNER_TEMP/ui-cov.log"
+            tests/test_board_ui.mjs tests/test_board_ui_dom.mjs 2>&1 | tee "$RUNNER_TEMP/ui-cov.log"
       - name: Verify frontend coverage inventory
         shell: bash
         run: |

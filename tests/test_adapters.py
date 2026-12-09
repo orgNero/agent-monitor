@@ -5,7 +5,6 @@ import json
 import os
 import pathlib
 import socket
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -1943,17 +1942,17 @@ class HookWebhookBoundaryTest(_BoardFixtureMixin, unittest.TestCase):
         _server, port = self._serve()
         good = json.dumps({"session_id": "s1", "activity": "working"})
         for bad_body, label in (
-            (good + "\nOOPS\n", "unparseable line"),
+            (good + "\nOOPS\n", "unparsable line"),
             (good + "\n123\n", "non-object line"),
         ):
             with self.subTest(label=label):
-                status, payload = self._post_json(port, bad_body.encode("utf-8"))
+                status, payload = self._post_json(port, bad_body.encode())
                 self.assertEqual(status, 400)
                 self.assertEqual(payload, {"ok": False, "error": "invalid json payload"})
                 self._assert_calls(0)
 
         # Control: two valid lines dispatch both events.
-        status, payload = self._post_json(port, f"{good}\n{good}\n".encode("utf-8"))
+        status, payload = self._post_json(port, f"{good}\n{good}\n".encode())
         self.assertEqual(status, 200)
         self.assertEqual(payload, {"ok": True, "pulses": 2, "usages": 0})
         self._assert_calls(2)
@@ -1962,7 +1961,7 @@ class HookWebhookBoundaryTest(_BoardFixtureMixin, unittest.TestCase):
         """No adapter-level dedupe; identical pulses are idempotent on lane state via cmd_pulse."""
         _server, port = self._serve()
         line = json.dumps({"session_id": "s_dup", "activity": "working"})
-        status, payload = self._post_json(port, f"{line}\n{line}\n".encode("utf-8"))
+        status, payload = self._post_json(port, f"{line}\n{line}\n".encode())
         self.assertEqual(status, 200)
         self.assertEqual(payload, {"ok": True, "pulses": 2, "usages": 0})
 

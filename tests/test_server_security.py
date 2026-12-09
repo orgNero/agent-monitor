@@ -32,7 +32,6 @@ from unittest import mock
 
 from agent_monitor import server, state
 
-
 # Corpus B: every path must be refused with 403 by the access check.
 # Comments name the arm of _is_path_allowed() under test.
 DENIED_PATHS = (

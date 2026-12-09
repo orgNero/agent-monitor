@@ -126,7 +126,9 @@ def _is_path_allowed(url_parts, fs_path):
 
     try:
         resolved = fs_path.resolve()
-    except OSError:
+    except (OSError, ValueError):
+        # ValueError covers an embedded NUL byte ("lstat: embedded null
+        # character in path"), which must be a clean 403, not a dropped socket.
         return False
 
     # Allow static UI assets served from packaged _assets/ or CODE_DIR

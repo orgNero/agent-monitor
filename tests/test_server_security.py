@@ -11,7 +11,7 @@ Rows are grouped as in the brief:
 * A — served (200), including static assets, listings, and ``/health.json``
 * B — denied (403), the dotfile/secret/containment contract
 * C — absent (404), deliberate "not found" rather than "forbidden"
-* D — embedded NUL byte: today's tolerated connection drop (documented gap)
+* D — embedded NUL byte: denied (403) with no traceback, no leak
 * E — unsupported methods (501, not 405) leave bytes on disk untouched
 * F — directory listings escape titles and file names
 * G — every 403 body stays generic (no secrets, no requested path)
@@ -258,24 +258,25 @@ class ServerSecurityMatrixTest(unittest.TestCase):
                 status, _headers, _body = self._exchange("GET", path)
                 self.assertEqual(status, 404, why)
 
-    # -- D. NUL byte (documented gap) ------------------------------------
+    # -- D. NUL byte (denied, not a dropped connection) ------------------
 
-    def test_d_nul_byte_drops_connection_without_leaking_or_crashing(self):
-        # _is_path_allowed() catches only OSError, but fs_path.resolve() raises
-        # ValueError("embedded null character in path") for an embedded NUL.
-        # socketserver therefore logs a traceback and drops the connection with
-        # no status line. This is a robustness gap, not a content leak: rows
-        # tolerate None/400/403, require no secret bytes, and require the
-        # process to stay up. Do not fix server.py here — see the follow-up in
-        # the item close-out (one-line `except (OSError, ValueError)` guard).
+    def test_d_nul_byte_is_denied_without_leaking_or_crashing(self):
+        # fs_path.resolve() raises ValueError("embedded null character in
+        # path") for an embedded NUL; _is_path_allowed() catches it and returns
+        # False, so the response is a clean 403 — no traceback, no status-less
+        # dropped connection (BUG-020). The body stays generic (no secret
+        # bytes, no requested path) and the process stays up.
         for path in ("/%00", "/huge.bin%00"):
             with self.subTest(path=path):
-                with contextlib.redirect_stderr(io.StringIO()):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
                     status, _headers, body = self._exchange("GET", path)
-                self.assertIn(status, (None, 400, 403), f"{path} must not serve content")
+                self.assertEqual(status, 403, f"{path} must be forbidden")
                 self.assertNotIn(b"TOPSECRET", body)
+                self.assertNotIn(path.encode(), body, "generic body must not echo the path")
+                self.assertEqual(stderr.getvalue(), "", "NUL path must not log a traceback")
 
-        # A dropped connection must not take the server down.
+        # A refused request must not take the server down.
         with contextlib.redirect_stderr(io.StringIO()):
             status, _headers, body = self._exchange("GET", "/")
         self.assertEqual(status, 200)

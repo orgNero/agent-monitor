@@ -232,7 +232,7 @@ class IssueNewTestCase(unittest.TestCase):
     def test_body_file_replaces_skeleton(self):
         self.write_profile(prefixes=("IDEA:48", "BUG:0"))
         body = self.ws / "body.md"
-        body.write_text("line one\r\nline two\r\n\r\n", encoding="utf-8", newline="")
+        body.write_bytes(b"line one\r\nline two\r\n\r\n")
         self.run_issue("--kind", "bug", "--title", "From file", "--body-file", str(body), expect=0)
         text = (self.vault / "bugs" / f"BUG-001 {EM} From file.md").read_text(encoding="utf-8")
         self.assertNotIn("\r", text)

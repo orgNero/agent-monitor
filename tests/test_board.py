@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -2238,7 +2239,15 @@ class AgentMonitorTest(unittest.TestCase):
         pkg_dir = REPO_DIR / "agent_monitor"
         targets = [BOARD_BIN, *sorted(pkg_dir.glob("*.py"))]
         self.assertGreaterEqual(len(targets), 8)
-        allowed = set(sys.stdlib_module_names) | {"agent_monitor"}
+        stdlib = getattr(sys, "stdlib_module_names", None)
+        if stdlib is None:  # Python < 3.10
+            stdlib_dir = pathlib.Path(sysconfig.get_paths()["stdlib"])
+            stdlib = {
+                p.stem for p in stdlib_dir.iterdir()
+                if p.suffix == ".py" or (p.is_dir() and p.stem.isidentifier())
+            }
+            stdlib |= set(sys.builtin_module_names)
+        allowed = set(stdlib) | {"agent_monitor"}
         for path in targets:
             src = path.read_text(encoding="utf-8")
             lines = src.splitlines()

@@ -1,5 +1,7 @@
 """Tests for profile-driven register_locate discovery, IDs, briefs, and lookup."""
 
+from __future__ import annotations
+
 import contextlib
 import io
 import json

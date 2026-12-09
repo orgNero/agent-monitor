@@ -159,13 +159,18 @@ def parse_payload_text(text):
         return []
     try:
         parsed = json.loads(stripped)
+    except RecursionError:
+        raise ValueError("payload nesting too deep") from None
     except ValueError:
         events = []
         for raw_line in stripped.splitlines():
             line = raw_line.strip()
             if not line:
                 continue
-            obj = json.loads(line)
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):
+                raise ValueError(f"bad JSON-lines entry: {line[:80]}") from None
             if not isinstance(obj, dict):
                 raise ValueError("each JSON-lines entry must be a JSON object") from None
             events.append(obj)

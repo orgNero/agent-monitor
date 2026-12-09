@@ -58,7 +58,7 @@ def _session_meta_matches(path, sid):
                     continue
                 try:
                     obj = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(obj, dict):
                     continue
@@ -165,7 +165,7 @@ def parse_rollout(path):
                     continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(entry, dict):
                     continue

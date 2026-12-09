@@ -170,7 +170,7 @@ def _previous_alerts():
     """Map (batch, lane, reason) -> previous record from the on-disk index."""
     try:
         payload = json.loads(state.INDEX_FILE.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     out = {}
     for rec in payload.get("alerts") or []:

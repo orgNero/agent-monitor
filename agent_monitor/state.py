@@ -74,9 +74,7 @@ def configure_paths(invoked_file=None):
 
 configure_paths()
 
-def die(msg):
-    print(f"board: {msg}", file=sys.stderr)
-    sys.exit(2)
+def die(msg): print(f"board: {msg}", file=sys.stderr); sys.exit(2)
 
 def lock():
     """Serialise writers; load->mutate->rename is otherwise last-writer-wins."""
@@ -102,10 +100,10 @@ def session_id():
     return ""
 
 def bindings():
-    try:
-        return json.loads(SESS.read_text())
-    except (OSError, ValueError):
-        return {}
+    # `sessions.json` is a flat session-id -> batch map, not a status doc: corruption -> {}.
+    try: doc = json.loads(SESS.read_text())
+    except (OSError, ValueError, RecursionError): return {}
+    return doc if isinstance(doc, dict) else {}
 
 def extract_item_ids(text):
     ids = set()
@@ -115,6 +113,28 @@ def extract_item_ids(text):
         for extra in re.findall(r"\d+", m.group(3) or ""):
             ids.add(f"{prefix}-{extra}")
     return sorted(ids)
+
+def _scalar_ts(value): return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+def _sanitize_status_doc(doc):
+    """Coerce wrong-typed fields rollups dereference; `None` when not a status doc."""
+    if not isinstance(doc, dict): return None
+    raw = doc.get("lanes") if isinstance(doc.get("lanes"), list) else []
+    doc["lanes"] = lanes = [lane for lane in raw if isinstance(lane, dict)]
+    str_keys = ("batch", "kind", "title", "updated", "repo", "base")
+    lane_str_keys = ("id", "state", "session", "items", "note", "evidence", "owner", "priority", "merge_status")
+    for obj, keys, required in ((doc, str_keys, ("batch",)), *((l, lane_str_keys, ("id",)) for l in lanes)):
+        obj.update({key: "" for key in (*keys, *required)
+                    if (key in required or key in obj) and not isinstance(obj.get(key), str)})
+    if "ts" in doc: doc["ts"] = _scalar_ts(doc["ts"])
+    for lane in lanes:
+        lane.update({key: _scalar_ts(lane[key]) for key in ("at", "heartbeat_at") if key in lane})
+        hist = lane["history"] if isinstance(lane.get("history"), list) else []
+        if "history" in lane: lane["history"] = [ev for ev in hist if isinstance(ev, dict)]
+    return doc
+def _read_status_doc(path):
+    """Parse + sanitize one status/index doc; `None` when unreadable or unparsable."""
+    try: return _sanitize_status_doc(json.loads(path.read_text()))
+    except (OSError, ValueError, RecursionError): return None
 
 def iter_batches(exclude=None):
     found = []
@@ -130,13 +150,10 @@ def iter_batches(exclude=None):
         sp = entry / "status.json"
         if not sp.is_file():
             continue
-        try:
-            doc = json.loads(sp.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(doc, dict):
+        doc = _read_status_doc(sp)
+        if doc is not None:
             found.append((entry.name, doc))
-    found.sort(key=lambda pair: (pair[1].get("ts") or 0, pair[0]), reverse=True)
+    found.sort(key=lambda pair: (_scalar_ts(pair[1].get("ts")), pair[0]), reverse=True)
     return found
 
 def is_live_batch(doc, now_ms=None):
@@ -144,7 +161,7 @@ def is_live_batch(doc, now_ms=None):
         return False
     if now_ms is None:
         now_ms = int(time.time() * 1000)
-    ts = doc.get("ts") or 0
+    ts = _scalar_ts(doc.get("ts"))
     return (now_ms - ts) < STALE_MS
 
 def created_stamp(doc, fallback=None):
@@ -160,9 +177,7 @@ def batch_item_map(doc):
         for item_id in extract_item_ids(lane.get("items", "")):
             claimed.setdefault(item_id, lid)
     return claimed
-
-def batch_owners(batch):
-    return sorted(sid for sid, b in bindings().items() if b == batch)
+def batch_owners(batch): return sorted(sid for sid, b in bindings().items() if b == batch)
 
 
 def _batch_session_lanes(batch, doc):
@@ -254,9 +269,7 @@ def rebuild_index():
     return payload
 
 
-def index_refresh_ms():
-    val = os.environ.get("BOARD_INDEX_REFRESH_MS") or ""
-    return int(val) if val.isdigit() and int(val) > 0 else INDEX_REFRESH_MS
+def index_refresh_ms(): return int(val) if (val := os.environ.get("BOARD_INDEX_REFRESH_MS") or "").isdigit() and int(val) > 0 else INDEX_REFRESH_MS
 
 
 def refresh_index_if_stale(max_age_ms=None):
@@ -264,7 +277,7 @@ def refresh_index_if_stale(max_age_ms=None):
     now_ms = int(time.time() * 1000)
     if not any(is_live_batch(doc, now_ms) for _, doc in iter_batches()): return None
     try: ts = int(json.loads(INDEX_FILE.read_text()).get("ts") or 0)
-    except (OSError, ValueError, TypeError, AttributeError): ts = 0
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError): ts = 0
     if now_ms - ts < (index_refresh_ms() if max_age_ms is None else max_age_ms): return None
     if (fh := _try_lock()) is None: return None
     try: return rebuild_index()
@@ -356,21 +369,16 @@ def current_batch(for_write=False):
             return b
     die("no batch for this shell; pass --batch <batch>, run `board use <batch>`, or `board init ...`")
 
-def status_path(batch):
-    return ROOT / batch / "status.json"
-
-def _batch_doc(batch):
-    try:
-        doc = json.loads(status_path(batch).read_text())
-    except (OSError, ValueError):
-        return None
-    return doc if isinstance(doc, dict) else None
-
+def status_path(batch): return ROOT / batch / "status.json"
+def _batch_doc(batch): return _read_status_doc(status_path(batch))
 def load(batch):
     p = status_path(batch)
     if not p.exists():
         die(f"no board at {p}; run `board init` first")
-    return p, json.loads(p.read_text())
+    doc = _read_status_doc(p)
+    if doc is None:
+        die(f"batch {batch!r} status file {p} is unreadable or corrupt; inspect it or re-run `board init --batch {batch}`")
+    return p, doc
 
 def save(p, d, keep_ts=False):
     if modes.suppress(p):
@@ -485,8 +493,7 @@ def apply_update(d, token):
     return lid
 
 def age_of(lane, d):
-    at = lane.get("at") or d.get("ts") or 0
-    m = int((time.time() * 1000 - at) / 60000)
+    m = int((time.time() * 1000 - (lane.get("at") or d.get("ts") or 0)) / 60000)
     return "" if m < 1 else f"{m}m"
 
 

@@ -155,7 +155,7 @@ def _coerce_tool_input(tool_input):
                 parsed = json.loads(stripped)
                 if isinstance(parsed, dict):
                     return parsed, tool_input
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         return {}, tool_input
     return {}, ""

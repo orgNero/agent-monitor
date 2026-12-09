@@ -76,6 +76,8 @@ a:hover{text-decoration:underline}
 .age.warn{color:#ff7b86}
 .copy{font:inherit;font-size:11px;color:#9aa3b2;background:#1d222c;border:1px solid #2a3040;border-radius:6px;padding:1px 6px;cursor:pointer}
 .copy:hover{color:#cfd6e2;border-color:#3a4356}
+.copy.gc{margin-left:4px;color:#7f8899;padding:1px 4px}
+.copy.gc:hover{color:#e0b36a;border-color:#5a4a2f}
 .sec{margin-top:24px}
 .sec h2{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8b93a1;margin:0 0 8px}
 .sec-toggle{cursor:pointer;user-select:none;display:inline-flex;align-items:center;gap:4px}

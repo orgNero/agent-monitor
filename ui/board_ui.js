@@ -2,6 +2,7 @@ import {
   STALE_MS,
   ago,
   badge,
+  batchGcBtn,
   batchStart,
   buildItemRows,
   buildRepoRows,
@@ -379,6 +380,7 @@ function initMonitor() {
       const itemsList = b.items || [];
       const itemsText = itemsList.length ? itemsList.join(', ') : (b.title || '—');
       const leads = (b.lead_sessions || []).map(sessionBtn).join(' ') || '—';
+      const gcBtn = b.done ? ' ' + batchGcBtn(b.batch) : '';
       const updStale = isUpdateStale(b.ts, live, now);
       return `<tr class="team-row${isOpen ? ' open' : ''}" data-team="${esc(b.batch)}" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
 <td class="id"${started ? ` title="started ${esc(new Date(started).toLocaleString())}"` : ''}><span class="chev">${isOpen ? '▾' : '▸'}</span>${kindBadge(b.kind)}${esc(b.batch)}<a class="open-link" href="/?batch=${encodeURIComponent(b.batch)}" title="open dedicated run view">↗</a></td>
@@ -388,7 +390,7 @@ function initMonitor() {
 <td class="items-cell" title="${esc(itemsText)}">${esc(itemsText)}</td>
 <td>${tokensCell(b.tokens, b)}</td>
 <td style="white-space:nowrap"><span class="dim">${esc(b.updated || '—')}</span> <span class="${updStale ? 'stale' : 'dim'}" data-ago="${b.ts || 0}" data-live="${live ? 1 : 0}">${esc(ago(b.ts, now))}</span></td>
-<td style="white-space:nowrap">${leads}</td>
+<td style="white-space:nowrap">${leads}${gcBtn}</td>
 </tr>` + (isOpen ? teamDrawer(b) : '');
     }).join('');
     return `<div class="wrap"><table>

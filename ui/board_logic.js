@@ -602,8 +602,18 @@ export function sessionBtn(sid) {
   return `<button class="copy" data-copy="${esc(sid)}" title="copy ${esc(sid)}">${esc(String(sid).slice(0, 12))}…</button>`;
 }
 
-export function sessionCell(l) {
-  return sessionBtn(l && l.session);
+export function sessionGcBtn(sid) {
+  return `<button class="copy gc" data-copy="board gc --session ${esc(sid)}" title="copy prune command">gc</button>`;
+}
+
+export function batchGcBtn(batch) {
+  return `<button class="copy gc" data-copy="board gc --batch ${esc(batch)}" title="copy retire command">gc</button>`;
+}
+
+export function sessionCell(l, done) {
+  const sid = l && l.session;
+  const btn = sessionBtn(sid);
+  return done && sid ? btn + ' ' + sessionGcBtn(sid) : btn;
 }
 
 export function tokensCell(tok, row) {
@@ -712,7 +722,7 @@ export function laneTableRows(s, multiRepo, batchKey, openLanes = new Set()) {
 <td class="ev">${esc(l.evidence || '—')}</td>
 <td class="note">${esc(l.note || '')}</td>
 <td>${tokensCell(ltok)}</td>
-<td>${sessionCell(l)}</td>
+<td>${sessionCell(l, Boolean(s && s.done))}</td>
 <td class="meta">${metaCell(l)}</td>
 </tr>` + (isOpen ? historyRow(l, s) : '');
   }).join('') || '<tr><td colspan="11" class="dim">no lanes</td></tr>';

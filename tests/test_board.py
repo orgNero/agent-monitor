@@ -645,6 +645,133 @@ class AgentMonitorTest(unittest.TestCase):
         r = self.run_board("gc", "--older-than", "0", expect=2)
         self.assertIn("--older-than", r.stderr)
 
+    def test_gc_session_prunes_done_binding(self):
+        self._gc_fixture()
+        r = self.run_board("gc", "--session", "ses_owner", expect=0)
+        self.assertIn("pruned session ses_owner", r.stdout)
+        sess = json.loads((self.state / "sessions.json").read_text())
+        self.assertEqual(sess, {})
+        # flat map only: keep_ts must not inject ts/updated
+        self.assertNotIn("ts", sess)
+        self.assertNotIn("updated", sess)
+        # --session never archives; the done batch and its dir survive
+        self.assertTrue((self.state / "20261128-0800" / "status.json").exists())
+        self.assertFalse((self.state / "archive").exists())
+
+    def test_gc_session_prunes_dangling_binding(self):
+        self._gc_fixture()
+        sess = json.loads((self.state / "sessions.json").read_text())
+        sess["ses_gone"] = "missing-batch"
+        sess["ses_live"] = "20261205-0900"
+        (self.state / "sessions.json").write_text(json.dumps(sess))
+        r = self.run_board("gc", "--session", "ses_gone", expect=0)
+        self.assertIn("pruned session ses_gone", r.stdout)
+        remaining = json.loads((self.state / "sessions.json").read_text())
+        self.assertEqual(remaining, {"ses_owner": "20261128-0800", "ses_live": "20261205-0900"})
+        self.assertFalse((self.state / "archive").exists())
+
+    def test_gc_session_refuses_open_batch(self):
+        self._gc_fixture()
+        sess = json.loads((self.state / "sessions.json").read_text())
+        sess["ses_live"] = "20261205-0900"
+        (self.state / "sessions.json").write_text(json.dumps(sess))
+        before = (self.state / "sessions.json").read_bytes()
+        r = self.run_board("gc", "--session", "ses_live", expect=2)
+        self.assertIn("refusing to prune session 'ses_live'", r.stderr)
+        self.assertIn("is open", r.stderr)
+        self.assertEqual((self.state / "sessions.json").read_bytes(), before)
+        self.assertTrue((self.state / "20261205-0900" / "status.json").exists())
+
+    def test_gc_session_unbound_dies(self):
+        self._gc_fixture()
+        r = self.run_board("gc", "--session", "ses_nope", expect=2)
+        self.assertIn("is not bound to any batch", r.stderr)
+
+    def test_gc_session_ignores_older_than_validation(self):
+        self._gc_fixture()
+        r = self.run_board("gc", "--session", "ses_owner", "--older-than", "0", "--dry-run", expect=0)
+        self.assertIn("would prune session ses_owner", r.stdout)
+
+    def test_gc_session_dry_run_json(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--session", "ses_owner", "--dry-run", "--json", expect=0)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["command"], "gc")
+        self.assertEqual(data["plan"]["count"], 1)
+        self.assertEqual(data["plan"]["prune_sessions"], ["ses_owner"])
+        self.assertEqual(data["plan"]["clear_current"], "")
+        self.assertEqual(data["plan"]["candidates"],
+                         [{"batch": "20261128-0800", "sessions": ["ses_owner"]}])
+        self.assertIn("sessions.json", data["writes"])
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_gc_batch_archives_done_batch_regardless_of_age(self):
+        self._gc_fixture()
+        young = {
+            "batch": "20261209-0000", "repo": "demo-repo", "base": "main@000",
+            "done": True, "ts": int(time.time() * 1000), "updated": "12:00",
+            "decision": "young done",
+            "lanes": [{"id": "A", "items": "TD-001", "state": "d", "evidence": "abc1234"}],
+        }
+        (self.state / "20261209-0000").mkdir()
+        (self.state / "20261209-0000" / "status.json").write_text(json.dumps(young))
+        sess = json.loads((self.state / "sessions.json").read_text())
+        sess["ses_young"] = "20261209-0000"
+        sess["ses_other"] = "20261128-0800"
+        (self.state / "sessions.json").write_text(json.dumps(sess))
+        (self.state / "current").write_text("20261209-0000\n")
+        r = self.run_board("gc", "--batch", "20261209-0000", expect=0)
+        self.assertIn("archived 1 batch(es)", r.stdout)
+        self.assertFalse((self.state / "20261209-0000").exists())
+        with gzip.open(self.state / "archive" / "20261209-0000.json.gz", "rb") as fh:
+            self.assertEqual(json.loads(fh.read().decode("utf-8")), young)
+        remaining = json.loads((self.state / "sessions.json").read_text())
+        self.assertEqual(remaining, {"ses_owner": "20261128-0800", "ses_other": "20261128-0800"})
+        self.assertNotIn("ts", remaining)
+        self.assertNotIn("updated", remaining)
+        self.assertFalse((self.state / "current").exists())
+        self.assertTrue((self.state / "20261128-0800" / "status.json").exists())
+        idx = json.loads((self.state / "batches.json").read_text())
+        self.assertNotIn("20261209-0000", [row["batch"] for row in idx["batches"]])
+
+    def test_gc_batch_refuses_open_and_unknown(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--batch", "20261201-1210", expect=2)
+        self.assertIn("refusing to retire open batch", r.stderr)
+        r = self.run_board("gc", "--batch", "nope", expect=2)
+        self.assertIn("no such batch 'nope'", r.stderr)
+        r = self.run_board("gc", "--batch", "../escape", expect=2)
+        self.assertIn("no such batch '../escape'", r.stderr)
+        r = self.run_board("gc", "--batch", "../", expect=2)
+        self.assertIn("no such batch '../'", r.stderr)
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_gc_batch_dry_run_json(self):
+        self._gc_fixture()
+        (self.state / "current").write_text("20261128-0800\n")
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--batch", "20261128-0800", "--dry-run", "--json", expect=0)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["plan"]["count"], 1)
+        cand = data["plan"]["candidates"][0]
+        self.assertEqual(cand["batch"], "20261128-0800")
+        self.assertEqual(cand["sessions"], ["ses_owner"])
+        self.assertIs(cand["clears_current"], True)
+        self.assertEqual(data["plan"]["clear_current"], "20261128-0800")
+        self.assertIn("archive/20261128-0800.json.gz", data["writes"])
+        self.assertIn("sessions.json", data["writes"])
+        self.assertIn("current", data["writes"])
+        self.assertEqual(self._gc_snapshot(), before)
+
+    def test_gc_session_and_batch_mutually_exclusive(self):
+        self._gc_fixture()
+        before = self._gc_snapshot()
+        r = self.run_board("gc", "--session", "ses_owner", "--batch", "20261128-0800", expect=2)
+        self.assertIn("--session and --batch are mutually exclusive", r.stderr)
+        self.assertEqual(self._gc_snapshot(), before)
+
     def test_archive_dir_blocked_over_http(self):
         self._gc_fixture()
         self.run_board("gc", "--older-than", "7", expect=0)

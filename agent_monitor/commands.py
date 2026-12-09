@@ -1,8 +1,6 @@
-"""CLI subcommands: init, register, agent, project, use, index, and gc."""
-import gzip
+"""CLI subcommands: init, register, agent, project, use, and index."""
 import json
 import os
-import shutil
 import time
 
 from . import events, lane_meta, modes, profile, state, telemetry, watcher_ctl
@@ -41,7 +39,6 @@ AGENT_UPDATE_USAGE = (
     '[--priority p0-p3] [--estimate E] [--tags "a,b"] [--owner O] '
     '[--merge-status pending|verified|merged] [--lane L] [--allow-overlap]'
 )
-GC_USAGE = '[--older-than DAYS] [--dry-run]'
 
 
 def _parse_flags(args, allowed, command, usage, boolean_flags=(), defaults=None):
@@ -397,59 +394,3 @@ def cmd_index(a):
         payload = state.rebuild_index()
     modes.finish("index", f"indexed {len(payload['batches'])} batches -> {state.INDEX_FILE}",
                  {"batches": len(payload["batches"])})
-
-def cmd_gc(a):
-    opts = _parse_flags(a, {"older_than"}, "gc", GC_USAGE, defaults={"older_than": "7"})
-    try: days = float(opts["older_than"])
-    except ValueError: days = 0
-    if not days > 0: state.die(f"--older-than must be positive days, got {opts['older_than']!r}")
-    state.lock()
-    now_ms = int(time.time() * 1000)
-    owned = set(state.bindings().values())
-    cands = sorted((name, doc) for name, doc in state.iter_batches()
-                   if doc.get("done") and name not in owned and not state.is_live_batch(doc, now_ms)
-                   and now_ms - (doc.get("ts") or 0) > days * 86400 * 1000)
-    if modes.dry():
-        sess = state.bindings()
-        cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
-        if modes.json_mode():
-            for name, _doc in cands:
-                modes.suppress(state.ROOT / "archive" / f"{name}.json.gz")
-            plan = {
-                "count": len(cands),
-                "prune_sessions": sorted(sid for sid, b in sess.items() if b in dict(cands)),
-                "clear_current": cur if cur in dict(cands) else "",
-                "candidates": [
-                    {"batch": name,
-                     "age_days": round((now_ms - (doc.get("ts") or 0)) / 86400000, 1),
-                     "sessions": sorted(sid for sid, b in sess.items() if b == name),
-                     "clears_current": name == cur}
-                    for name, doc in cands
-                ],
-            }
-            modes.finish("gc", "", plan)
-            return
-        for name, doc in cands:
-            print(f"would archive {name} (done, {(now_ms - (doc.get('ts') or 0)) / 86400000:.1f}d)")
-        drop = sorted(sid for sid, b in sess.items() if b in dict(cands))
-        if drop: print(f"would prune session bindings: {', '.join(drop)}")
-        if cur in dict(cands): print(f"would clear current ({cur})")
-        print(f"{len(cands)} batch(es) would be archived; nothing written")
-        return
-    archived, adir = [], state.ROOT / "archive"
-    for name, _doc in cands:
-        adir.mkdir(exist_ok=True)
-        gz = adir / f"{name}.json.gz"
-        with gzip.open(gz, "wb") as fh:
-            fh.write(state.status_path(name).read_bytes())
-        if not gz.is_file(): state.die(f"failed to archive {name}")
-        shutil.rmtree(state.ROOT / name)
-        archived.append(name)
-    sess = state.bindings()
-    pruned = {sid: b for sid, b in sess.items() if b not in archived}
-    if len(pruned) != len(sess): state.save(state.SESS, pruned)
-    cur = state.CUR.read_text().strip() if state.CUR.exists() else ""
-    if cur in archived:
-        state.CUR.unlink()
-    state.rebuild_index()
-    modes.finish("gc", f"archived {len(archived)} batch(es) -> {adir}" if archived else "nothing to archive")

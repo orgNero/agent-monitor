@@ -10,7 +10,7 @@ agents in one workspace monitor (http://127.0.0.1:<port>/).
   board doctor [--json]                       # read-only state validation (9 checks; exit 1 on errors)
   board check [--items "..."] [--repo R] [--json]  # check active runs & overlaps
   board index [--if-stale]                      # rebuild batches.json index (--if-stale: only when live and stale)
-  board gc [--older-than DAYS] [--dry-run]    # archive done batches older than DAYS (default 7)
+  board gc [--older-than DAYS] [--session SID] [--batch ID] [--dry-run]  # archive old done batches, prune one session binding, or retire one done batch
   board project [--json]                       # read & validate .team-status/project.json
   board verify-base <batch> [--lane L]         # advisory base-SHA check for done lanes (records lane.verify)
   board init --batch B --repo R --base S --lanes "A=TH-022; B=..." [--kind team|ship|agent] [--title T] [--budget N] [--budget-cost X] [--allow-overlap]
@@ -59,6 +59,7 @@ from . import (
     digest,
     doctor,
     events,
+    gc,
     health,
     lane_meta,
     modes,
@@ -109,7 +110,7 @@ def main(argv=None):
     if argv[0] == "index":
         return commands.cmd_index(argv[1:])
     if argv[0] == "gc":
-        return commands.cmd_gc(argv[1:])
+        return gc.cmd_gc(argv[1:])
     if argv[0] == "project":
         return commands.cmd_project(argv[1:])
     if argv[0] == "verify-base":

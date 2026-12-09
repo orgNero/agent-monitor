@@ -152,7 +152,7 @@ class DanglingSessionTests(_StateIsolation):
             "severity": "warning", "check": "dangling-session",
             "batch": "gone", "lane": None,
             "message": "session 's' is bound to batch 'gone' which has no readable status.json",
-            "fix": "board gc or prune the binding from sessions.json",
+            "fix": "board gc --session <sid> or prune the binding from sessions.json",
         }])
 
     def test_binding_with_valid_doc_has_no_finding(self):

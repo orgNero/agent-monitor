@@ -15,6 +15,11 @@ import unittest
 import urllib.error
 import urllib.request
 
+try:
+    from .support import assert_http_error
+except ImportError:  # pragma: no cover - discovery-mode import
+    from support import assert_http_error
+
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
 ADAPTERS_DIR = REPO_DIR / "adapters"
@@ -1038,23 +1043,14 @@ class HookAdapterTest(_BoardFixtureMixin, unittest.TestCase):
 
             # Invalid JSON -> 400
             req_bad = urllib.request.Request(url, data=b"{not-json", method="POST")
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(req_bad, timeout=5)
-            self.assertEqual(ctx.exception.code, 400)
-            ctx.exception.close()
+            assert_http_error(self, req_bad, 400, timeout=5)
 
             # Oversized payload -> 413
             req_big = urllib.request.Request(url, data=b"x" * (mod.MAX_BODY_BYTES + 10), method="POST")
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(req_big, timeout=5)
-            self.assertEqual(ctx.exception.code, 413)
-            ctx.exception.close()
+            assert_http_error(self, req_big, 413, timeout=5)
 
             # GET -> 405
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url, timeout=5)
-            self.assertEqual(ctx.exception.code, 405)
-            ctx.exception.close()
+            assert_http_error(self, url, 405, timeout=5)
         finally:
             server.shutdown()
             server.server_close()

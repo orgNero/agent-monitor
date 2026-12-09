@@ -11,9 +11,13 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
 import urllib.request
 from unittest import mock
+
+try:
+    from .support import assert_http_error
+except ImportError:  # pragma: no cover - discovery-mode import
+    from support import assert_http_error
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 BOARD_BIN = REPO_DIR / "board"
@@ -350,21 +354,11 @@ class AgentMonitorTest(unittest.TestCase):
 
         # Unlisted /ui/ paths and non-allowlisted repo files return 404 (never expose CODE_DIR)
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + missing)
-            try:
-                self.assertEqual(ctx.exception.code, 404, f"{missing} should return 404")
-            finally:
-                ctx.exception.close()
+            assert_http_error(self, url + missing, 404, msg=f"{missing} should return 404")
 
         # sessions.json, board, dotfiles, and traversal paths return 403
         for blocked in ("sessions.json", "board", ".lock", ".git/HEAD", "ui/../sessions.json", "ui/.env"):
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + blocked)
-            try:
-                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
-            finally:
-                ctx.exception.close()
+            assert_http_error(self, url + blocked, 403, msg=f"{blocked} should return 403")
 
         # Out-of-tree symlink placed at state/ui/evil.js returns 403
         outside_td = tempfile.TemporaryDirectory()
@@ -373,12 +367,10 @@ class AgentMonitorTest(unittest.TestCase):
         outside_file.write_text("console.log('leak');\n", encoding="utf-8")
         (self.state / "ui").mkdir(exist_ok=True)
         (self.state / "ui" / "evil.js").symlink_to(outside_file)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(url + "ui/evil.js")
-        try:
-            self.assertEqual(ctx.exception.code, 403, "out-of-tree symlink state/ui/evil.js should return 403")
-        finally:
-            ctx.exception.close()
+        assert_http_error(
+            self, url + "ui/evil.js", 403,
+            msg="out-of-tree symlink state/ui/evil.js should return 403",
+        )
 
     def test_health_cli_stopped_server_and_broken_links(self):
         (self.state / "briefs").symlink_to(self.ws / "missing-briefs-target")
@@ -438,12 +430,7 @@ class AgentMonitorTest(unittest.TestCase):
         self.assertTrue(data["server"]["listening"])
         # Blocked paths keep returning 403 (endpoint must not widen access)
         for blocked in ("sessions.json", "board"):
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + blocked)
-            try:
-                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
-            finally:
-                ctx.exception.close()
+            assert_http_error(self, url + blocked, 403, msg=f"{blocked} should return 403")
 
     def test_health_lock_contention_reported(self):
         holder = subprocess.Popen(
@@ -668,11 +655,7 @@ class AgentMonitorTest(unittest.TestCase):
         url = self.run_board("monitor", sid="ses_smoke").stdout.strip()
         # BLOCKED_ROOT_NAMES blocks the archive root name at any depth
         for blocked in ("archive", "archive/", "archive/20261201-1200.json.gz"):
-            try:
-                urllib.request.urlopen(url + blocked)
-                self.fail(f"expected 403 for /{blocked}")
-            except urllib.error.HTTPError as e:
-                self.assertEqual(e.code, 403, f"/{blocked} should return 403")
+            assert_http_error(self, url + blocked, 403, msg=f"/{blocked} should return 403")
         # Positive regression: retained batch files still serve (allowed root)
         with urllib.request.urlopen(url + "20261201-1210/status.json") as resp:
             self.assertEqual(resp.status, 200)
@@ -1781,31 +1764,16 @@ class AgentMonitorTest(unittest.TestCase):
                     self.assertIn("./board_feed.js", content)
 
         for missing in ("ui/", "ui/nonexistent.js", "assets/image.png"):
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + missing)
-            try:
-                self.assertEqual(ctx.exception.code, 404, f"{missing} should return 404")
-            finally:
-                ctx.exception.close()
+            assert_http_error(self, url + missing, 404, msg=f"{missing} should return 404")
 
         for blocked in ("sessions.json", "ui/../sessions.json", "ui/.env"):
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + blocked)
-            try:
-                self.assertEqual(ctx.exception.code, 403, f"{blocked} should return 403")
-            finally:
-                ctx.exception.close()
+            assert_http_error(self, url + blocked, 403, msg=f"{blocked} should return 403")
 
         outside_secret = outside / "leak.js"
         outside_secret.write_text("console.log('leak');\n", encoding="utf-8")
         (state_dir / "ui").mkdir(exist_ok=True)
         (state_dir / "ui" / "evil.js").symlink_to(outside_secret)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(url + "ui/evil.js")
-        try:
-            self.assertEqual(ctx.exception.code, 403)
-        finally:
-            ctx.exception.close()
+        assert_http_error(self, url + "ui/evil.js", 403)
 
     def test_direct_board_no_args_exits_2_with_usage(self):
         r = subprocess.run([str(BOARD_BIN)], capture_output=True, text=True)
@@ -2357,20 +2325,10 @@ class AgentMonitorTest(unittest.TestCase):
                         self.assertEqual(resp.status, 200)
                         self.assertIn("<!-- local override -->", resp.read().decode("utf-8"))
 
-                    with self.assertRaises(urllib.error.HTTPError) as ctx:
-                        urllib.request.urlopen(base + "ui/nonexistent.js")
-                    try:
-                        self.assertEqual(ctx.exception.code, 404)
-                    finally:
-                        ctx.exception.close()
+                    assert_http_error(self, base + "ui/nonexistent.js", 404)
 
                     for blocked in ("sessions.json", "ui/../sessions.json", "ui/.env"):
-                        with self.assertRaises(urllib.error.HTTPError) as ctx:
-                            urllib.request.urlopen(base + blocked)
-                        try:
-                            self.assertEqual(ctx.exception.code, 403)
-                        finally:
-                            ctx.exception.close()
+                        assert_http_error(self, base + blocked, 403)
                 finally:
                     httpd.shutdown()
                     httpd.server_close()

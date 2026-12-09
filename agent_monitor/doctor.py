@@ -92,7 +92,7 @@ def _check_dangling_sessions(docs, findings):
         findings.append(_finding(
             "warning", "dangling-session",
             f"session {sid!r} is bound to batch {batch!r} which has no readable status.json",
-            batch=batch, fix="board gc or prune the binding from sessions.json"))
+            batch=batch, fix="board gc --session <sid> or prune the binding from sessions.json"))
 
 
 def _check_lane_sessions(docs, findings):

@@ -28,7 +28,7 @@ export const HELP_SECTIONS = [
       ['Run row', 'click a run row to open the drawer with lanes, decisions and notes'],
       ['Lane / run row', 'click or press Enter/Space to expand event history'],
       ['Row focus', '↑/↓ move focus between run and lane rows'],
-      ['Copy buttons', 'copy a full session id'],
+      ['Copy buttons', 'copy a full session id, or a `board gc` prune/retire command on done runs'],
       ['Sections', 'Completed and Health toggles'],
       ['URL', 'mirrors filter state so the current view is shareable'],
     ],
@@ -43,6 +43,7 @@ export const HELP_SECTIONS = [
       ['--batch / --repo / --lane / --session / --items / --brief / --worktree / --evidence / --note / --decision / --standing / --allow-overlap', 'flags that target and annotate commands'],
       ['check / health / doctor', 'read-only overlap, health and state validation'],
       ['show [--md] / verify-base / retry LANE / gc / project / pulse / usage', 'summary, base check, failed-lane reset, cleanup and telemetry'],
+      ['gc [--older-than DAYS] [--session SID] [--batch ID]', 'archive old done batches, prune one session binding, or retire one done batch; open-batch owners are refused and archived batches stay readable under archive/'],
     ],
   },
 ];

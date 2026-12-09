@@ -663,3 +663,63 @@ describe('verifyChip', () => {
     );
   });
 });
+
+describe('board_ui gc copy buttons (IDEA-050)', () => {
+  it('renders gc commands only for completed runs', async () => {
+    const index = liveIndex({ done: true, lead_sessions: ['ses_lead'] });
+    const status = laneStatus({
+      done: true,
+      lanes: [{ id: 'L1', state: 'e', items: 'BUG-1', session: 'ses_lane' }],
+    });
+    const h = install({ search: '', routes: monitorRoutes({ index, status }) });
+    try {
+      await load('board_ui.js');
+      const html = h.el('sections').innerHTML;
+      assert.match(html, /Completed runs \(1\)/);
+      assert.match(html, /data-copy="board gc --batch B1"/);
+      assert.match(html, /class="copy gc"/);
+      // no session gc until the completed run drawer is opened
+      assert.ok(!html.includes('data-copy="board gc --session'));
+      const row = makeStub({ dataset: { team: 'B1' }, closestFor: ['tr.team-row[data-team]'] });
+      h.document.dispatch('click', { target: row });
+      await flush();
+      await flush();
+      assert.match(h.el('sections').innerHTML, /data-copy="board gc --session ses_lane"/);
+    } finally {
+      h.restore();
+    }
+  });
+
+  it('copies a gc command on click without navigating or fetching', async () => {
+    const h = install({ search: '', pending: true });
+    const writes = [];
+    const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText: text => { writes.push(text); return Promise.resolve(); } } },
+    });
+    const savedTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = () => 0;
+    try {
+      await load('board_ui.js');
+      const beforeFetch = h.fetchCalls.length;
+      const beforeUrls = h.urls.length;
+      const btn = makeStub({
+        dataset: { copy: 'board gc --session ses_done' },
+        closestFor: ['[data-copy]'],
+        text: 'gc',
+      });
+      assert.doesNotThrow(() => h.document.dispatch('click', { target: btn }));
+      await flush();
+      assert.deepEqual(writes, ['board gc --session ses_done']);
+      assert.equal(btn.textContent, 'copied');
+      assert.equal(h.fetchCalls.length, beforeFetch, 'copy must not fetch');
+      assert.equal(h.urls.length, beforeUrls, 'copy must not navigate');
+    } finally {
+      globalThis.setTimeout = savedTimeout;
+      if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc);
+      else delete globalThis.navigator;
+      h.restore();
+    }
+  });
+});

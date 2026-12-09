@@ -14,6 +14,7 @@ import {
   aggregateActiveTokens,
   ago,
   badge,
+  batchGcBtn,
   batchStart,
   briefCell,
   briefRel,
@@ -56,6 +57,7 @@ import {
   repoTableHtml,
   sessionBtn,
   sessionCell,
+  sessionGcBtn,
   shouldWarnCache,
   sortBatches,
   stateCell,
@@ -1615,5 +1617,48 @@ describe('recent activity feed (EX-IDEA-022)', () => {
     const empty = renderFeed([], { now: NOW });
     assert.ok(empty.includes('No activity yet'));
     assert.ok(empty.includes('Recent activity (0)'));
+  });
+});
+
+describe('gc copy buttons (IDEA-050)', () => {
+  it('sessionCell appends a gc button only for done runs', () => {
+    const lane = { id: 'A', session: 'ses_abc' };
+    const active = sessionCell(lane);
+    assert.ok(active.includes('data-copy="ses_abc"'));
+    assert.ok(!active.includes('board gc --session'));
+    const done = sessionCell(lane, true);
+    assert.ok(done.includes('data-copy="ses_abc"'));
+    assert.ok(done.includes('data-copy="board gc --session ses_abc"'));
+    assert.ok(done.includes('class="copy gc"'));
+    // no session -> no bogus prune command
+    assert.ok(!sessionCell({ id: 'B' }, true).includes('board gc --session'));
+    assert.ok(!sessionCell(null, true).includes('board gc --session'));
+  });
+
+  it('laneTableRows emits gc commands only when the batch is done', () => {
+    const doc = { batch: 'B1', done: true, ts: 1, lanes: [{ id: 'A', state: 'e', session: 'ses_a' }] };
+    assert.ok(laneTableRows(doc, false, 'B1').includes('data-copy="board gc --session ses_a"'));
+    doc.done = false;
+    assert.ok(!laneTableRows(doc, false, 'B1').includes('board gc --session'));
+  });
+
+  it('batchGcBtn and sessionGcBtn emit exact CLI commands', () => {
+    assert.equal(
+      batchGcBtn('B1'),
+      '<button class="copy gc" data-copy="board gc --batch B1" title="copy retire command">gc</button>',
+    );
+    assert.equal(
+      sessionGcBtn('ses_a'),
+      '<button class="copy gc" data-copy="board gc --session ses_a" title="copy prune command">gc</button>',
+    );
+  });
+
+  it('escapes XSS payloads in gc commands', () => {
+    const XSS = '<script>alert(1)</script>" onclick="alert(2)"';
+    for (const html of [batchGcBtn(XSS), sessionGcBtn(XSS), sessionCell({ id: 'A', session: XSS }, true)]) {
+      assert.ok(!html.includes('<script>'), html);
+      assert.ok(!html.includes('" onclick="'), html);
+      assert.ok(html.includes('&lt;script&gt;'), html);
+    }
   });
 });

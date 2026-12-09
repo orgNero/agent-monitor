@@ -64,7 +64,7 @@ class InstallerTest(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def run_installer(self, *args, bin_dir=_BIN_SENTINEL):
+    def run_installer(self, *args, bin_dir=_BIN_SENTINEL, cwd=None):
         cmd = [sys.executable, str(INSTALLER), "--target", str(self.target)]
         if bin_dir is _BIN_SENTINEL:
             bin_dir = self.bindir
@@ -75,6 +75,7 @@ class InstallerTest(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            cwd=cwd,
         )
 
     def expected_cli_links(self):
@@ -197,6 +198,36 @@ class InstallerTest(unittest.TestCase):
             + len(self.expected_cli_links())
         )
         self.assertIn(f"CHECK: OK ({total} items)", ok_proc.stdout)
+
+    def test_relative_bin_dir_resolves_against_invocation_cwd(self):
+        install_proc = self.run_installer(bin_dir="bin", cwd=self.target)
+        self.assertEqual(install_proc.returncode, 0, install_proc.stderr)
+        self.assertIn(f"LINK {self.bindir / 'register-locate'} -> ", install_proc.stdout)
+        self.assertTrue((self.bindir / "register-locate").is_symlink())
+
+        # Relative input is resolved once at install time, so the link is real;
+        # a later invocation from another cwd must reach it by absolute path.
+        elsewhere = self.target / "elsewhere"
+        elsewhere.mkdir()
+        check_proc = self.run_installer(
+            "--check", bin_dir=self.bindir, cwd=elsewhere
+        )
+        self.assertEqual(
+            check_proc.returncode, 0, check_proc.stdout + check_proc.stderr
+        )
+        total = (
+            len(expected_opencode_rendered())
+            + len(expected_symlinks())
+            + len(self.expected_cli_links())
+        )
+        self.assertIn(f"CHECK: OK ({total} items)", check_proc.stdout)
+
+        uninstall_proc = self.run_installer(
+            "--uninstall", bin_dir=self.bindir, cwd=elsewhere
+        )
+        self.assertEqual(uninstall_proc.returncode, 0, uninstall_proc.stderr)
+        self.assertIn(f"UNLINK {self.bindir / 'register-locate'}", uninstall_proc.stdout)
+        self.assertFalse((self.bindir / "register-locate").is_symlink())
 
     def test_dry_run_changes_nothing(self):
         team = self.target / "commands" / "team.md"

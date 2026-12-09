@@ -50,7 +50,6 @@ PREFLIGHT_BINDINGS = {
     ),
     "workflows/canonical/roles/register-sync.md": (
         "`{{WF_CMD}} preflight` once (the same",
-        'SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"',
     ),
 }
 FORBIDDEN = (
@@ -254,9 +253,9 @@ class PromptToolchainNeutralityTest(unittest.TestCase):
                     )
                 else:
                     self.assertNotIn(
-                        "$SKILL_DIR/scripts/",
+                        "$SKILL_DIR",
                         text,
-                        f"{rel} still reaches helper scripts via $SKILL_DIR",
+                        f"{rel} uses $SKILL_DIR outside the documented fallback owners",
                     )
 
     def test_gate_commands_are_profile_or_repo_declared(self):

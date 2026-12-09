@@ -64,18 +64,18 @@ HANDOFF_LABELS = [
 
 # state.py:rebuild_index() row, in insertion order; optional keys follow.
 ROW_KEYS = [
-    "batch", "kind", "title", "done", "live", "ts", "updated", "repo", "base",
+    "batch", "kind", "title", "done", "live", "created", "ts", "updated", "repo", "base",
     "repos", "lane_count", "states", "items", "note", "evidence", "lead_sessions",
 ]
 ROW_TYPES = {
     "batch": str, "kind": str, "title": str, "done": bool, "live": bool,
-    "ts": int, "updated": str, "repo": str, "base": str, "repos": dict,
+    "created": int, "ts": int, "updated": str, "repo": str, "base": str, "repos": dict,
     "lane_count": int, "states": dict, "items": list, "note": str,
     "evidence": str, "lead_sessions": list,
 }
 ROW_OPTIONAL = {"tokens", "burn", "budget", "budget_cost", "meta"}
 # status.json-only fields that must never leak into an index row.
-ROW_FORBIDDEN = {"usage", "budget_state", "created", "history"}
+ROW_FORBIDDEN = {"usage", "budget_state", "history"}
 META_KEYS = {"priorities", "tags", "owners", "merge_status"}
 
 PREFILIGHT_ORDER = [

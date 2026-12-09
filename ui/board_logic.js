@@ -499,10 +499,26 @@ function batchTokenTotal(b) {
   return t ? (Number(t.in) || 0) + (Number(t.out) || 0) : 0;
 }
 
+export function batchStart(b) {
+  // Immutable start time used for ordering: the `created` stamp written at registration,
+  // falling back to the <prefix>-YYYYmmdd-HHMM batch ID for runs from before the stamp.
+  const created = (b || {}).created;
+  if (typeof created === 'number' && created > 0) return created;
+  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec((b || {}).batch || '');
+  if (!m) return 0;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return 0;
+  return new Date(y, mo - 1, d, h, mi).getTime() || 0;
+}
+
 export function sortBatches(list, sortKey) {
   const arr = (list || []).slice();
-  const key = sortKey === 'tokens' || sortKey === 'lanes' || sortKey === 'kind' ? sortKey : 'age';
+  const key = sortKey === 'age' || sortKey === 'tokens' || sortKey === 'lanes' || sortKey === 'kind'
+    ? sortKey : 'start';
   const byId = (a, b) => (a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0);
+  // `start` orders by immutable start time so running runs keep their slot and new
+  // runs only ever append below; `ts` (last activity) would reorder rows on every write.
+  const byStart = (a, b) => batchStart(a) - batchStart(b) || byId(a, b);
   if (key === 'tokens') {
     const totals = new Map(arr.map(b => [b, batchTokenTotal(b)]));
     arr.sort((a, b) => totals.get(b) - totals.get(a) || byId(a, b));
@@ -514,8 +530,10 @@ export function sortBatches(list, sortKey) {
       if (ka !== kb) return ka < kb ? -1 : 1;
       return byId(a, b);
     });
-  } else {
+  } else if (key === 'age') {
     arr.sort((a, b) => (b.ts || 0) - (a.ts || 0) || byId(a, b));
+  } else {
+    arr.sort(byStart);
   }
   return arr;
 }

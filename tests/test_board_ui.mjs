@@ -14,6 +14,7 @@ import {
   aggregateActiveTokens,
   ago,
   badge,
+  batchStart,
   briefCell,
   briefRel,
   buildItemRows,
@@ -582,6 +583,64 @@ describe('sortBatches', () => {
     assert.deepEqual(sortBatches(list, 'age').map(b => b.batch), ['b1', 'b3', 'b2', 'b0']);
   });
 
+  it('defaults to start order (created asc) so running runs keep their slot', () => {
+    const list = [
+      mk({ batch: 'c', created: 300, ts: 900 }),
+      mk({ batch: 'a', created: 100, ts: 100 }),
+      mk({ batch: 'b', created: 200, ts: 500 }),
+    ];
+    assert.deepEqual(sortBatches(list, 'start').map(b => b.batch), ['a', 'b', 'c']);
+    assert.deepEqual(sortBatches(list).map(b => b.batch), ['a', 'b', 'c']);
+    assert.deepEqual(sortBatches(list, null).map(b => b.batch), ['a', 'b', 'c']);
+  });
+
+  it('keeps start order stable when only last-activity ts changes', () => {
+    const before = [
+      mk({ batch: 'a', created: 100, ts: 100 }),
+      mk({ batch: 'b', created: 200, ts: 200 }),
+    ];
+    const after = [
+      mk({ batch: 'a', created: 100, ts: 900 }),
+      mk({ batch: 'b', created: 200, ts: 250 }),
+    ];
+    assert.deepEqual(sortBatches(before, 'start').map(b => b.batch), ['a', 'b']);
+    assert.deepEqual(sortBatches(after, 'start').map(b => b.batch), ['a', 'b']);
+  });
+
+  it('appends a newly created run below older ones', () => {
+    const list = [
+      mk({ batch: 'new', created: 300 }),
+      mk({ batch: 'old', created: 100 }),
+    ];
+    assert.deepEqual(sortBatches(list, 'start').map(b => b.batch), ['old', 'new']);
+  });
+
+  it('falls back to batch-ID asc when created is missing', () => {
+    const list = [
+      mk({ batch: 'b2', ts: 300 }),
+      mk({ batch: 'b1', ts: 100 }),
+      mk({ batch: 'b3', ts: 200 }),
+    ];
+    assert.deepEqual(sortBatches(list, 'start').map(b => b.batch), ['b1', 'b2', 'b3']);
+  });
+
+  it('derives start order from the batch ID for runs without a created stamp', () => {
+    const list = [
+      mk({ batch: 'team-20261208-1042' }),
+      mk({ batch: 'team-20261208-0930' }),
+      mk({ batch: 'ship-20261208-1015' }),
+    ];
+    assert.deepEqual(
+      sortBatches(list, 'start').map(b => b.batch),
+      ['team-20261208-0930', 'ship-20261208-1015', 'team-20261208-1042'],
+    );
+    assert.equal(batchStart({ batch: 'team-20261208-1042' }), new Date(2026, 11, 8, 10, 42).getTime());
+    assert.equal(batchStart({ batch: 'team-20261208-1042', created: 77 }), 77);
+    assert.equal(batchStart({ batch: 'no-timestamp-here' }), 0);
+    assert.equal(batchStart({ batch: 'team-99999999-9999' }), 0);
+    assert.equal(batchStart(null), 0);
+  });
+
   it('sorts by tokens (in+out desc) with batch-ID asc tiebreak', () => {
     const list = [
       mk({ batch: 'a', tokens: { in: 100, out: 50 } }),
@@ -620,18 +679,18 @@ describe('sortBatches', () => {
     assert.deepEqual(sortBatches(list, 'kind').map(b => b.batch), ['w', 'y', 'x', 'z']);
   });
 
-  it('falls back to age for unknown or missing keys and never mutates the input', () => {
+  it('falls back to start for unknown or missing keys and never mutates the input', () => {
     const list = [
-      mk({ batch: 'b1', ts: 100 }),
-      mk({ batch: 'b2', ts: 300 }),
-      mk({ batch: 'b3', ts: 300 }),
+      mk({ batch: 'b1', ts: 100, created: 200 }),
+      mk({ batch: 'b2', ts: 300, created: 100 }),
+      mk({ batch: 'b3', ts: 300, created: 300 }),
     ];
     const snapshot = list.map(b => b.batch);
-    assert.deepEqual(sortBatches(list, 'bogus').map(b => b.batch), ['b2', 'b3', 'b1']);
-    assert.deepEqual(sortBatches(list).map(b => b.batch), ['b2', 'b3', 'b1']);
-    assert.deepEqual(sortBatches(list, null).map(b => b.batch), ['b2', 'b3', 'b1']);
+    assert.deepEqual(sortBatches(list, 'bogus').map(b => b.batch), ['b2', 'b1', 'b3']);
+    assert.deepEqual(sortBatches(list).map(b => b.batch), ['b2', 'b1', 'b3']);
+    assert.deepEqual(sortBatches(list, null).map(b => b.batch), ['b2', 'b1', 'b3']);
     assert.deepEqual(list.map(b => b.batch), snapshot, 'input array must not be mutated');
-    assert.deepEqual(sortBatches([], 'age'), []);
+    assert.deepEqual(sortBatches([], 'start'), []);
     assert.deepEqual(sortBatches(null, 'tokens'), []);
   });
 });

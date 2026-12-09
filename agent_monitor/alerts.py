@@ -221,6 +221,21 @@ def _notify_webhook(rec, now_ms):
         pass  # best-effort: never fail a board command on notifier errors
 
 
+def _applescript_literal(text):
+    """Escape `text` for interpolation into an AppleScript string literal.
+
+    Backslash first, then quote, then CR/LF, so the escapes just introduced are
+    never doubled; the result contains no raw CR/LF (`osascript` would reject
+    the script and silently drop the notification).
+    """
+    return (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+
+
 def _notify_desktop(rec, now_ms):
     if not os.environ.get(DESKTOP_ENV, "").strip():
         return
@@ -235,14 +250,20 @@ def _notify_desktop(rec, now_ms):
     except (OSError, subprocess.SubprocessError):
         pass
     if sys.platform == "darwin":
-        script = f'display notification "{body.replace(chr(34), chr(39))}" with title "{title}"'
+        script = (
+            f'display notification "{_applescript_literal(body)}"'
+            f' with title "{_applescript_literal(title)}"'
+        )
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 ["osascript", "-e", script],
                 capture_output=True, timeout=NOTIFY_TIMEOUT_S,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            return  # must return: `proc` is unbound otherwise
+        rc = getattr(proc, "returncode", 0)
+        if isinstance(rc, int) and rc != 0:
+            print(f"board: desktop alert not delivered (osascript rc={rc})", file=sys.stderr)
 
 
 def evaluate_and_notify(now_ms):

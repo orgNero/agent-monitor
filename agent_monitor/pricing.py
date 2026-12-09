@@ -16,6 +16,17 @@ EXTRA = ("peak_ctx", "cache_drops", "cold_in", "steps")
 SAMPLES_CAP = 8  # bounded per-session {at, in, out} ring for burn-rate estimation
 
 
+def _num(value):
+    """Counter value when numeric, else None (best-effort; never raises).
+
+    Numeric strings are not coerced (`"10"` -> None), matching `_clean_table()`
+    and the budget sanitizers; `bool` is not numeric.
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    return None
+
+
 def _clean_table(raw):
     """Keep only well-formed {model: {counter: number}} entries; never raises."""
     if not isinstance(raw, dict):
@@ -64,7 +75,7 @@ def record_cost(rec, prices):
     for name in COUNTERS:
         val = entry.get(name)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
-            total += float(rec.get(name) or 0) * float(val)
+            total += float(_num(rec.get(name)) or 0) * float(val)
     return total / 1e6
 
 
@@ -87,7 +98,7 @@ def budget_totals(doc, prices):
     for rec in (doc.get("usage") or {}).values():
         if not isinstance(rec, dict):
             continue
-        total_in_out += int(rec.get("in") or 0) + int(rec.get("out") or 0)
+        total_in_out += int(_num(rec.get("in")) or 0) + int(_num(rec.get("out")) or 0)
         rec_cost = record_cost(rec, prices)
         if rec_cost is not None:
             cost += rec_cost
@@ -113,13 +124,15 @@ def sum_usage(doc, prices=None):
         if not isinstance(rec, dict):
             continue
         for k in totals:
-            totals[k] += int(rec.get(k) or 0)
-        if rec.get("peak_ctx") is not None:
-            extras["peak_ctx"] = max(extras["peak_ctx"], int(rec["peak_ctx"]))
+            totals[k] += int(_num(rec.get(k)) or 0)
+        val = _num(rec.get("peak_ctx"))
+        if val is not None:
+            extras["peak_ctx"] = max(extras["peak_ctx"], int(val))
             has["peak_ctx"] = True
         for k in ("cache_drops", "cold_in", "steps"):
-            if rec.get(k) is not None:
-                extras[k] += int(rec[k])
+            val = _num(rec.get(k))
+            if val is not None:
+                extras[k] += int(val)
                 has[k] = True
         rec_cost = record_cost(rec, prices)
         if rec_cost is not None:
@@ -158,8 +171,8 @@ def burn_rate(doc):
         dt = (last["at"] - first["at"]) / 1000.0
         if dt <= 0:
             continue
-        d_tok = (int(last.get("in") or 0) + int(last.get("out") or 0)
-                 - int(first.get("in") or 0) - int(first.get("out") or 0))
+        d_tok = (int(_num(last.get("in")) or 0) + int(_num(last.get("out")) or 0)
+                 - int(_num(first.get("in")) or 0) - int(_num(first.get("out")) or 0))
         total += d_tok / dt
         any_rate = True
     if not any_rate:

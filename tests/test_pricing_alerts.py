@@ -7,6 +7,8 @@ carry-over. Everything is offline: `subprocess.run` and `urllib.request.urlopen`
 are mocked, `state.iter_batches`/`ROOT`/`INDEX_FILE` are rebound onto a temporary
 directory, and no test sleeps or invokes a real notify binary.
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -217,6 +219,26 @@ class RecordCostTests(_Harness):
             3.0,
         )
 
+    def test_non_numeric_counters_count_as_zero(self):
+        # Present-but-malformed counters are ignored, never raised on; numeric
+        # strings are not coerced (same contract as prices/budget sanitizers).
+        prices = {"m": {"in": 3, "out": 15, "cache": 0.3, "reasoning": 1}}
+        self.assertEqual(
+            pricing.record_cost(
+                {"model": "m", "in": "n/a", "out": [], "cache": None, "reasoning": {}},
+                prices,
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            pricing.record_cost({"model": "m", "in": "n/a", "out": 1_000_000}, {"m": {"out": 15}}),
+            15.0,
+        )
+        self.assertEqual(
+            pricing.record_cost({"model": "m", "in": "1000000"}, {"m": {"in": 3}}),
+            0.0,
+        )
+
 
 class BudgetTotalsTests(_Harness):
     def test_limits_sanitized(self):
@@ -263,6 +285,16 @@ class BudgetTotalsTests(_Harness):
             (2, 1.5, 1_000_012, 3.0, True),
         )
 
+    def test_non_numeric_counters_do_not_raise(self):
+        doc = {"usage": {"s": {"in": "n/a", "out": None}, "t": {"in": 4, "out": 6}}}
+        self.assertEqual(pricing.budget_totals(doc, None)[2], 10)
+        budget, budget_cost, total, cost, has_cost = pricing.budget_totals(
+            {"usage": {"s": {"in": "n/a", "out": "junk", "model": "m"}}}, {"m": {"in": 3}}
+        )
+        self.assertEqual((budget, budget_cost, total), (None, None, 0))
+        self.assertEqual(cost, 0.0)
+        self.assertTrue(has_cost)
+
 
 class SumUsageTests(_Harness):
     def test_none_for_missing_or_empty_usage(self):
@@ -303,6 +335,21 @@ class SumUsageTests(_Harness):
         steps_only = pricing.sum_usage({"usage": {"s": {"in": 1, "steps": 2}}})
         self.assertEqual(set(steps_only), {"in", "out", "cache", "reasoning", "steps"})
 
+    def test_non_numeric_counters_count_as_zero(self):
+        rec = {"in": "n/a", "out": 5, "cache": "x", "reasoning": None,
+               "peak_ctx": "n/a", "cache_drops": "x", "cold_in": 2, "steps": "n/a"}
+        self.assertEqual(
+            pricing.sum_usage({"usage": {"s": rec}}),
+            {"in": 0, "out": 5, "cache": 0, "reasoning": 0, "cold_in": 2},
+        )
+        # Malformed extras do not fabricate zero keys ("extras only when observed").
+        self.assertNotIn("peak_ctx", pricing.sum_usage({"usage": {"s": rec}}))
+        for malformed in ("10", True):
+            with self.subTest(in_=malformed):
+                self.assertEqual(
+                    pricing.sum_usage({"usage": {"s": {"in": malformed, "out": 5}}})["in"], 0
+                )
+
 
 class BurnRateTests(_Harness):
     def test_none_cases(self):
@@ -334,6 +381,13 @@ class BurnRateTests(_Harness):
                                {"at": 2000, "in": 30, "out": 0}]},
         }}
         self.assertEqual(pricing.burn_rate(doc), 160.0)
+
+    def test_non_numeric_sample_counters_count_as_zero(self):
+        doc = {"usage": {"s": {"samples": [
+            {"at": 0, "in": "n/a"},
+            {"at": 1000, "in": 10},
+        ]}}}
+        self.assertEqual(pricing.burn_rate(doc), 10.0)
 
     def test_ignores_non_dict_samples(self):
         doc = {"usage": {"s": {"samples": [
@@ -646,14 +700,11 @@ class DesktopNotifierTests(_Harness):
             alerts._notify_desktop(self._rec(), NOW_MS)  # must not raise
         self.assertEqual(run.call_count, 2)
 
-    @unittest.expectedFailure
     def test_desktop_applescript_escapes_hostile_body_safely(self):
-        """Desired contract for `agent_monitor/alerts.py:_notify_desktop():L238`.
+        """AppleScript literals are escaped, so hostile batch ids stay valid.
 
-        Follow-up bug until AppleScript escaping is fixed: today only `"` is
-        rewritten to `'`, leaving `\\` and raw CR/LF in the script, which yields
-        invalid AppleScript and silently drops the notification (the returncode
-        is ignored). With a hostile batch id the script must contain no raw
+        A batch/lane id may contain `"`, `\\`, CR or LF (`board init --batch`
+        has no charset check). The generated script must therefore carry no raw
         newline/CR and the decoded literal must reproduce the body exactly.
         """
         rec = self._rec(batch=HOSTILE)
@@ -669,8 +720,42 @@ class DesktopNotifierTests(_Harness):
         prefix, suffix = 'display notification "', ' with title "board alert"'
         self.assertTrue(script.startswith(prefix))
         self.assertTrue(script.endswith(suffix))
-        inner = script[len(prefix):-len(suffix)]
+        # The suffix starts at the body literal's closing quote, so drop that
+        # quote too when extracting the escaped body.
+        inner = script[len(prefix):-len(suffix) - 1]
         self.assertEqual(_applescript_unescape(inner), "stuck " + HOSTILE + "/A (1m)")
+
+    def test_applescript_literal_round_trips(self):
+        cases = ("plain text", '"quoted"', "back\\slash", "cr\rhere", "lf\nhere", "tab\there")
+        for text in cases:
+            with self.subTest(text=text):
+                encoded = alerts._applescript_literal(text)
+                self.assertEqual(_applescript_unescape(encoded), text)
+                self.assertNotIn("\r", encoded)
+                self.assertNotIn("\n", encoded)
+
+    def test_osascript_nonzero_returncode_reports_best_effort(self):
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {alerts.DESKTOP_ENV: "1"}), \
+                mock.patch.object(alerts.subprocess, "run") as run, \
+                mock.patch.object(alerts.sys, "platform", "darwin"), \
+                contextlib.redirect_stderr(stderr):
+            run.side_effect = [FileNotFoundError("no notify-send"), mock.Mock(returncode=3)]
+            alerts._notify_desktop(self._rec(), NOW_MS)  # must not raise
+        self.assertEqual(run.call_count, 2)
+        line = stderr.getvalue()
+        self.assertIn("osascript", line)
+        self.assertIn("3", line)
+
+    def test_osascript_zero_returncode_is_silent(self):
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {alerts.DESKTOP_ENV: "1"}), \
+                mock.patch.object(alerts.subprocess, "run") as run, \
+                mock.patch.object(alerts.sys, "platform", "darwin"), \
+                contextlib.redirect_stderr(stderr):
+            run.side_effect = [FileNotFoundError("no notify-send"), mock.Mock(returncode=0)]
+            alerts._notify_desktop(self._rec(), NOW_MS)
+        self.assertEqual(stderr.getvalue(), "")
 
 
 # ---- 5. Cooldown carry-over ----------------------------------------------

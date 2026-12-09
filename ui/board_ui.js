@@ -2,6 +2,7 @@ import {
   STALE_MS,
   ago,
   badge,
+  batchStart,
   buildItemRows,
   buildRepoRows,
   classifyAge,
@@ -43,7 +44,8 @@ import { renderHelp } from './board_help.js';
 const params = new URLSearchParams(location.search);
 const batchParam = params.get('batch');
 
-const SORT_KEYS = ['age', 'tokens', 'lanes', 'kind'];
+const SORT_KEYS = ['start', 'age', 'tokens', 'lanes', 'kind'];
+const SORT_LABELS = { start: 'started', age: 'activity', tokens: 'tokens', lanes: 'lanes', kind: 'kind' };
 const KIND_VALUES = ['all', 'team', 'ship', 'agent'];
 const VIEW_VALUES = ['batch', 'item', 'repo'];
 const VIEW_LABELS = { batch: 'Runs', item: 'Items', repo: 'Repos' };
@@ -55,7 +57,7 @@ function readViewParams(p) {
   return {
     batch: p.get('batch'),
     q: p.get('q') || '',
-    sort: SORT_KEYS.includes(sort) ? sort : 'age',
+    sort: SORT_KEYS.includes(sort) ? sort : 'start',
     kind: KIND_VALUES.includes(kind) ? kind : 'all',
     view: VIEW_VALUES.includes(view) ? view : 'batch',
   };
@@ -65,7 +67,7 @@ function syncUrl() {
   const qs = new URLSearchParams();
   if (batchParam) qs.set('batch', batchParam);
   if (searchQuery) qs.set('q', searchQuery);
-  if (sortKey !== 'age') qs.set('sort', sortKey);
+  if (sortKey !== 'start') qs.set('sort', sortKey);
   if (kindFilter !== 'all') qs.set('kind', kindFilter);
   if (viewMode !== 'batch') qs.set('view', viewMode);
   const s = qs.toString();
@@ -272,7 +274,7 @@ function initMonitor() {
   document.getElementById('root').innerHTML = `
 <div id="toolbar" class="filters" style="display:flex;margin:0 0 6px;align-items:center">
   <input id="search-q" type="search" placeholder="Search runs, items, sessions, notes… (/ to focus)" aria-label="Search runs" style="font:inherit;font-size:12px;color:#d7dae0;background:#171b23;border:1px solid #242935;border-radius:6px;padding:3px 9px;min-width:280px">
-  <select id="sort-key" class="flt" aria-label="Sort runs">${SORT_KEYS.map(k => `<option value="${k}">${k}</option>`).join('')}</select>
+  <select id="sort-key" class="flt" aria-label="Sort runs">${SORT_KEYS.map(k => `<option value="${k}">${SORT_LABELS[k] || k}</option>`).join('')}</select>
   <div class="filters" role="group" aria-label="View">${VIEW_VALUES.map(v => `<button class="flt${viewMode === v ? ' on' : ''}" data-view-filter="${v}">${VIEW_LABELS[v]}</button>`).join('')}</div>
 </div>
 <div id="kpi" class="kpi"></div>
@@ -295,7 +297,7 @@ function initMonitor() {
     if (rerender) rerender();
   });
   sortSelect.addEventListener('change', () => {
-    sortKey = SORT_KEYS.includes(sortSelect.value) ? sortSelect.value : 'age';
+    sortKey = SORT_KEYS.includes(sortSelect.value) ? sortSelect.value : 'start';
     syncUrl();
     if (rerender) rerender();
   });
@@ -369,6 +371,7 @@ function initMonitor() {
     const rows = list.map(b => {
       const isOpen = openTeams.has(b.batch);
       const live = liveGroup;
+      const started = batchStart(b);
       const repoKeys = Object.keys(b.repos || {});
       const reposHtml = repoKeys.length
         ? repoKeys.map(r => `<span class="repo-tag${live && sharedRepos.has(r) ? ' shared' : ''}" title="${esc((b.repos || {})[r] || r)}">${esc(r)}</span>`).join('')
@@ -378,7 +381,7 @@ function initMonitor() {
       const leads = (b.lead_sessions || []).map(sessionBtn).join(' ') || '—';
       const updStale = isUpdateStale(b.ts, live, now);
       return `<tr class="team-row${isOpen ? ' open' : ''}" data-team="${esc(b.batch)}" tabindex="0" aria-expanded="${isOpen ? 'true' : 'false'}">
-<td class="id"><span class="chev">${isOpen ? '▾' : '▸'}</span>${kindBadge(b.kind)}${esc(b.batch)}<a class="open-link" href="/?batch=${encodeURIComponent(b.batch)}" title="open dedicated run view">↗</a></td>
+<td class="id"${started ? ` title="started ${esc(new Date(started).toLocaleString())}"` : ''}><span class="chev">${isOpen ? '▾' : '▸'}</span>${kindBadge(b.kind)}${esc(b.batch)}<a class="open-link" href="/?batch=${encodeURIComponent(b.batch)}" title="open dedicated run view">↗</a></td>
 <td>${statusBadges(b, live, now)}</td>
 <td>${reposHtml}</td>
 <td>${laneSummaryCell(b)}</td>
@@ -466,7 +469,11 @@ function initMonitor() {
     } else {
       const fActive = sortBatches(filterBatchesByQuery(filterBatchesByKind(active, kindFilter), searchQuery), sortKey);
       const fStale = sortBatches(filterBatchesByQuery(filterBatchesByKind(stale, kindFilter), searchQuery), sortKey);
-      const fDone = sortBatches(filterBatchesByQuery(filterBatchesByKind(done, kindFilter), searchQuery), sortKey);
+      // history reads newest-first even when running runs are pinned by start time
+      const fDone = sortBatches(
+        filterBatchesByQuery(filterBatchesByKind(done, kindFilter), searchQuery),
+        sortKey === 'start' ? 'age' : sortKey,
+      );
       secHtml = `<div class="sec" style="margin-top:6px"><h2>Active runs (${fActive.length})</h2>${teamTable(fActive, true, sharedRepos, now, queryActive)}</div>`;
       if (fStale.length) {
         secHtml += `<div class="sec"><h2>Stale / paused runs (${fStale.length})</h2>${teamTable(fStale, false, sharedRepos, now, queryActive)}</div>`;

@@ -84,6 +84,7 @@ def cmd_init(a):
         state.die(f"unknown --kind {opts['kind']!r}; use team, ship, or agent")
     batch = opts["batch"]
     p = state.status_path(batch)
+    existing = {}
     if p.exists():
         if not opts["force"]:
             state.die(f"{p} already exists; choose a distinct --batch id (or use --force on your own batch)")
@@ -129,6 +130,7 @@ def cmd_init(a):
     doc = {
         "batch": batch, "kind": kind, "title": opts["title"],
         "repo": opts["repo"], "base": opts["base"], "repos": repos,
+        "created": state.created_stamp(existing, now),
         "done": False, "lanes": lanes, "decisions": [], "notes": [],
     }
     telemetry.budget_fields(opts, doc)
@@ -200,6 +202,7 @@ def _register_single_lane(kind, opts, command):
     doc = {
         "batch": batch, "kind": kind, "title": title,
         "repo": opts.get("repo", ""), "base": opts.get("base", ""), "repos": repos,
+        "created": now,
         "done": False, "lanes": [lane], "decisions": [], "notes": [],
     }
     telemetry.budget_fields(opts, doc)

@@ -147,6 +147,12 @@ def is_live_batch(doc, now_ms=None):
     ts = doc.get("ts") or 0
     return (now_ms - ts) < STALE_MS
 
+def created_stamp(doc, fallback=None):
+    val = doc.get("created") if isinstance(doc, dict) else None
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
+    return fallback if fallback is not None else int(time.time() * 1000)
+
 def batch_item_map(doc):
     claimed = {}
     for lane in doc.get("lanes") or []:
@@ -202,6 +208,7 @@ def rebuild_index():
             "title": title,
             "done": bool(doc.get("done")),
             "live": is_live_batch(doc, now_ms),
+            "created": created_stamp(doc, 0),
             "ts": doc.get("ts") or 0,
             "updated": doc.get("updated") or "",
             "repo": doc.get("repo") or "",

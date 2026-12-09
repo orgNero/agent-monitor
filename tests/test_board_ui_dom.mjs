@@ -275,7 +275,7 @@ describe('board_ui monitor (DOM shim)', () => {
       q.dispatch('input');
       assert.equal(h.urls.at(-1), '?sort=tokens&kind=team&view=item');
       const sort = h.el('sort-key');
-      sort.value = 'age';
+      sort.value = 'start';
       sort.dispatch('change');
       h.document.dispatch('click', { target: makeStub({ dataset: { kindFilter: 'all' }, closestFor: ['[data-kind-filter]'] }) });
       h.document.dispatch('click', { target: makeStub({ dataset: { viewFilter: 'batch' }, closestFor: ['[data-view-filter]'] }) });

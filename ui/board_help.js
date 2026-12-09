@@ -22,7 +22,7 @@ export const HELP_SECTIONS = [
     title: 'Monitor controls',
     items: [
       ['Search box', '/ focuses it; Esc clears it when non-empty'],
-      ['Sort select', 'age / tokens / lanes / kind'],
+      ['Sort select', 'started / activity / tokens / lanes / kind (started pins running runs by start time)'],
       ['View buttons', 'Runs / Items / Repos'],
       ['Kind pills', 'All / Teams / Ship / Agents'],
       ['Run row', 'click a run row to open the drawer with lanes, decisions and notes'],

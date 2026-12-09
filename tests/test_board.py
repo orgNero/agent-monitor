@@ -3205,6 +3205,57 @@ class AgentMonitorTest(unittest.TestCase):
             "merge_status": {"verified": 2},
         })
 
+    def test_created_stamp_is_immutable_and_indexed(self):
+        self.run_board(
+            "init", "--batch", "20261208-1000", "--repo", "app",
+            "--lanes", "A=BUG-611", sid="ses_created",
+        )
+        path = self.state / "20261208-1000" / "status.json"
+        created = json.loads(path.read_text())["created"]
+        self.assertIsInstance(created, int)
+        self.assertGreater(created, 0)
+        time.sleep(0.01)
+        self.run_board("--state", "A", "r", sid="ses_created")
+        doc = json.loads(path.read_text())
+        self.assertEqual(doc["created"], created, "created must not move on later writes")
+        row = {r["batch"]: r for r in
+               json.loads((self.state / "batches.json").read_text())["batches"]}["20261208-1000"]
+        self.assertEqual(row["created"], created)
+        self.assertEqual(row["ts"], doc["ts"])
+
+    def test_created_survives_force_reinit(self):
+        self.run_board(
+            "init", "--batch", "20261208-1001", "--repo", "app",
+            "--lanes", "A=BUG-612", sid="ses_force",
+        )
+        path = self.state / "20261208-1001" / "status.json"
+        created = json.loads(path.read_text())["created"]
+        time.sleep(0.01)
+        self.run_board(
+            "init", "--batch", "20261208-1001", "--repo", "app",
+            "--lanes", "A=BUG-612", "--force", sid="ses_force",
+        )
+        self.assertEqual(json.loads(path.read_text())["created"], created)
+
+    def test_index_exposes_created_stamp_for_legacy_runs(self):
+        def legacy(name, **extra):
+            d = self.state / name
+            d.mkdir()
+            (d / "status.json").write_text(json.dumps({
+                "batch": name, "kind": "team", "repos": {"app": "main@aaa111"},
+                "done": False, **extra,
+                "lanes": [{"id": "A", "items": "BUG-613", "state": "q", "at": 1,
+                           "history": [{"at": 1, "t": "10:00:00", "kind": "init", "state": "q"}]}],
+            }))
+
+        legacy("hand-named-batch", created=1234)
+        legacy("no-stamp-unparseable")
+        self.run_board("index", sid="ses_legacy")
+        rows = {r["batch"]: r for r in json.loads((self.state / "batches.json").read_text())["batches"]}
+        self.assertEqual(rows["hand-named-batch"]["created"], 1234)
+        # runs written before the stamp report 0; the UI derives start order from the batch ID
+        self.assertEqual(rows["no-stamp-unparseable"]["created"], 0)
+
     def test_lane_metadata_freeform_set_and_history_changes(self):
         self.run_board(
             "init", "--batch", "20261208-meta-set", "--repo", "app",

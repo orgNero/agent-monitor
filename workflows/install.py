@@ -410,7 +410,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--bin-dir",
         default=str(DEFAULT_BIN_DIR),
         metavar="DIR",
-        help="PATH directory for the harness-neutral helper CLIs (default: ~/.local/bin).",
+        help=(
+            "PATH directory for the harness-neutral helper CLIs (default: ~/.local/bin); "
+            "relative paths resolve against the invocation cwd."
+        ),
     )
     bins.add_argument(
         "--no-bin",
@@ -428,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     tier_models = _parse_tier_models(args.tier_model, ap)
     adapter = get_adapter(args.harness)
     target = Path(args.target or adapter.DEFAULT_TARGET).expanduser()
-    bin_dir = None if args.no_bin else Path(args.bin_dir).expanduser()
+    bin_dir = None if args.no_bin else Path(args.bin_dir).expanduser().resolve()
     if args.check:
         return check(target, harness=args.harness, tier_models=tier_models, bin_dir=bin_dir)
     if args.uninstall:

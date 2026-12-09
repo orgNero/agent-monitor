@@ -23,9 +23,7 @@ Bind these from the active project profile by running
 `ISSUES` → `$ISSUES_ROOT` plus `$ISSUES_LAYOUT` from its `[layout]` suffix,
 `STATE-FIELD` → `$STATE_FIELD`, `OPEN-STATES` → `$OPEN_STATES`, `BRIEFS` →
 `$BRIEFS_DIR`, `ARCHIVE` → `$BRIEFS_ARCHIVE`, `CLOSEOUT` → `$CLOSEOUT_ADAPTER`,
-and `BOARD_ROOT` is the parent of `$BOARD`. Bind `$SKILL_DIR` to the
-`feature-brief` skill installed beside the `wf` CLI with
-`SKILL_DIR="$(dirname "$(realpath "$WF")")/skills/feature-brief"`. If preflight
+and `BOARD_ROOT` is the parent of `$BOARD`. If preflight
 exits `2`, no valid profile was found: stop and report — never assume a project.
 
 ## Close-out dispatch
